@@ -16,6 +16,21 @@ export function productUrl(id: string | number): string {
   return `${SITE_URL}/product/${encodeURIComponent(String(id))}`;
 }
 
+/**
+ * The product link as it appears inside the WhatsApp message.
+ *
+ * `?ref=wa` matters: WhatsApp caches a link's preview the first time a
+ * URL is shared and can keep serving that cached (pre-fix, image-less)
+ * preview for a long time. The bare /product/<id> URLs were shared
+ * before the Open Graph fix, so their cached previews are stale. This
+ * URL has never been shared before, so WhatsApp fetches a fresh preview
+ * — with the product image — the first time it is sent. The shop ignores
+ * the parameter; the canonical URL is unchanged.
+ */
+export function shareProductUrl(id: string | number): string {
+  return `${productUrl(id)}?ref=wa`;
+}
+
 function formatPrice(price: number | string | null | undefined): string {
   const numeric = Number(price ?? 0);
   if (!Number.isFinite(numeric) || numeric <= 0) return '';
@@ -41,6 +56,6 @@ export function buildWhatsAppBuyUrl({ id, name, price, size, color }: WhatsAppBu
   if (cleanColor && !cleanColor.startsWith('#')) lines.push(`Colour: ${cleanColor}`);
   const cleanSize = String(size ?? '').trim();
   if (cleanSize) lines.push(`Size: ${cleanSize}`);
-  lines.push('', productUrl(id), '', 'Please confirm availability.');
+  lines.push('', shareProductUrl(id), '', 'Please confirm availability.');
   return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
