@@ -19,8 +19,22 @@ function toProductNumber(value: unknown): number {
 // then ILIKE on product_id/name/sku/brand/category). Lean rows only —
 // never downloads the catalog.
 export async function GET(request: Request) {
-  const headers = Object.fromEntries(request.headers.entries());
-  const token = headers['x-admin-token'] ?? null;
+  // Accept the session cookie (what the admin UI actually sends) as well as
+  // the x-admin-token / Bearer forms, mirroring /api/admin's getToken.
+  const rawCookie = request.headers.get('cookie') ?? '';
+  const cookieMatch = /(?:^|;\s*)chitra-admin-session=([^;]*)/.exec(rawCookie);
+  let token: string | null = null;
+  if (cookieMatch) {
+    try { token = decodeURIComponent(cookieMatch[1] ?? '').trim() || null; } catch { token = null; }
+  }
+  if (!token) {
+    const authorization = request.headers.get('authorization') ?? '';
+    if (authorization.toLowerCase().startsWith('bearer ')) token = authorization.slice(7).trim() || null;
+  }
+  if (!token) {
+    const headers = Object.fromEntries(request.headers.entries());
+    token = headers['x-admin-token'] ?? null;
+  }
   const supabase = getSupabaseAdmin();
   const gate = await requireAdminSession(supabase, token);
   if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: 401 });

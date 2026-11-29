@@ -6,8 +6,9 @@ import ProductDashboard from '@/components/admin/ProductDashboard';
 import ProductAdmin from '@/components/admin/ProductAdmin';
 import CmsAdmin from '@/components/admin/CmsAdmin';
 import TrackingSettings from '@/components/admin/TrackingSettings';
+import PromoAdmin from '@/components/admin/PromoAdmin';
 
-type TabKey = 'overview' | 'products' | 'inventory' | 'cms' | 'policies' | 'tracking';
+type TabKey = 'overview' | 'products' | 'inventory' | 'cms' | 'policies' | 'promo' | 'tracking';
 
 const tabs: { key: TabKey; label: string }[] = [
   { key: 'overview', label: 'Overview' },
@@ -15,6 +16,7 @@ const tabs: { key: TabKey; label: string }[] = [
   { key: 'inventory', label: 'Manage products' },
   { key: 'cms', label: 'Content (CMS)' },
   { key: 'policies', label: 'Policies' },
+  { key: 'promo', label: 'Promo code' },
   { key: 'tracking', label: 'Meta Ads / Tracking' },
 ];
 
@@ -83,6 +85,7 @@ export default function AdminDashboard({ initialAdmin }: { initialAdmin: Admin }
           {active === 'inventory' && <ProductAdmin />}
           {active === 'cms' && <CmsAdmin />}
           {active === 'policies' && <CmsAdmin initialSection="policies" />}
+          {active === 'promo' && <PromoAdmin />}
           {active === 'tracking' && <TrackingSettings />}
         </div>
       </div>

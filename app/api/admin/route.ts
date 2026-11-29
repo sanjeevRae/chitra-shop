@@ -17,6 +17,19 @@ import { emailCustomerId, verifyPassword } from '@/lib/customer-auth';
 import type { Product } from '@/data/products';
 import { sendOrderStatusEmail } from '@/lib/order-emails';
 import { rowToProduct, saveProductRow, type ProductRow } from '@/lib/product-save';
+import {
+  PROMO_TABLE,
+  canonicalProductIds,
+  encodeScope,
+  generatePromoCode,
+  isUniqueViolation,
+  normalizePromoCode,
+  promoStatus,
+  validateDiscount,
+  validateExpire,
+  type PromoRow,
+  type PromoScope,
+} from '@/lib/promo-codes';
 
 // The Postgres table is `product` (singular), created by your own CREATE TABLE.
 // The properties below marked optional are used when the columns exist
@@ -273,6 +286,17 @@ export async function GET(request: Request) {
       });
     }
 
+    if (action === 'promo-codes') {
+      const { data, error } = await supabase
+        .from(PROMO_TABLE)
+        .select('id,code,discount,discount_type,type,created_at,expire')
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (error) return NextResponse.json({ error: 'Could not load promo codes.' }, { status: 500 });
+      const promos = ((data ?? []) as PromoRow[]).map((row) => ({ ...row, status: promoStatus(row) }));
+      return NextResponse.json({ promos });
+    }
+
     if (action === 'orders') {
       const { data, error } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -507,6 +531,73 @@ export async function PUT(request: Request) {
       return NextResponse.json({ ok: true, pixelId, enabled });
     }
 
+    if (action === 'promo-codes') {
+      // Create a promo code. Everything is validated server-side; the scope
+      // string stored in `type` is built here, never taken from the client.
+      const discountCheck = validateDiscount(body?.discount, body?.discountType);
+      if ('error' in discountCheck) return NextResponse.json({ error: discountCheck.error }, { status: 400 });
+      const expireCheck = validateExpire(body?.expire);
+      if ('error' in expireCheck) return NextResponse.json({ error: expireCheck.error }, { status: 400 });
+
+      const scopeRaw = (body?.scope ?? {}) as { kind?: string; categoryId?: string; productIds?: unknown };
+      let scope: PromoScope;
+      if (scopeRaw.kind === 'category') {
+        const categoryId = String(scopeRaw.categoryId ?? '').trim();
+        if (!categoryId) return NextResponse.json({ error: 'Choose a category.' }, { status: 400 });
+        const { data: cat } = await supabase.from(CATEGORY_TABLE).select('id').eq('id', categoryId).maybeSingle();
+        if (!cat) return NextResponse.json({ error: 'That category does not exist.' }, { status: 400 });
+        scope = { kind: 'category', categoryId };
+      } else if (scopeRaw.kind === 'items') {
+        const idsCheck = canonicalProductIds(scopeRaw.productIds);
+        if ('error' in idsCheck) return NextResponse.json({ error: idsCheck.error }, { status: 400 });
+        const { data: found } = await supabase.from(PRODUCT_TABLE).select('product_id').in('product_id', idsCheck.ids);
+        const foundIds = new Set((found ?? []).map((r: { product_id: string }) => String(r.product_id)));
+        const missing = idsCheck.ids.filter((id) => !foundIds.has(id));
+        if (missing.length > 0) {
+          return NextResponse.json({ error: `These product IDs do not exist: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? '…' : ''}` }, { status: 400 });
+        }
+        scope = { kind: 'items', productIds: idsCheck.ids };
+      } else if (scopeRaw.kind === undefined || scopeRaw.kind === 'all') {
+        scope = { kind: 'all' };
+      } else {
+        return NextResponse.json({ error: 'Invalid applies-to scope.' }, { status: 400 });
+      }
+
+      const base = {
+        discount: discountCheck.discount,
+        discount_type: discountCheck.discountType,
+        type: encodeScope(scope),
+        expire: expireCheck.expire,
+      };
+
+      const manualRaw = typeof body?.code === 'string' ? body.code.trim() : '';
+      if (manualRaw) {
+        const codeCheck = normalizePromoCode(body.code);
+        if ('error' in codeCheck) return NextResponse.json({ error: codeCheck.error }, { status: 400 });
+        const { data, error } = await supabase.from(PROMO_TABLE).insert({ ...base, code: codeCheck.code }).select('*').single();
+        if (isUniqueViolation(error)) {
+          return NextResponse.json({ error: `Promo code "${codeCheck.code}" already exists. Try a different code.` }, { status: 409 });
+        }
+        if (error) return NextResponse.json({ error: 'Could not create the promo code.' }, { status: 500 });
+        console.log(`[promo] created id=${(data as PromoRow).id} code=${codeCheck.code} admin=${gate.adminId}`);
+        return NextResponse.json({ ok: true, promo: { ...(data as PromoRow), status: promoStatus(data as PromoRow) } });
+      }
+
+      // Auto-generate: 8-char code, retry only on the unique constraint.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const code = generatePromoCode();
+        const { data, error } = await supabase.from(PROMO_TABLE).insert({ ...base, code }).select('*').single();
+        if (!error) {
+          console.log(`[promo] created id=${(data as PromoRow).id} code=${code} admin=${gate.adminId} (generated)`);
+          return NextResponse.json({ ok: true, promo: { ...(data as PromoRow), status: promoStatus(data as PromoRow) } });
+        }
+        if (!isUniqueViolation(error)) {
+          return NextResponse.json({ error: 'Could not create the promo code.' }, { status: 500 });
+        }
+      }
+      return NextResponse.json({ error: 'Could not generate a unique code. Please try again.' }, { status: 500 });
+    }
+
     if (action === 'products') {
       const product = body as Product;
       if (!product?.id) return NextResponse.json({ error: 'Product ID is required.' }, { status: 400 });
@@ -603,6 +694,16 @@ export async function DELETE(request: Request) {
       if (!id) return NextResponse.json({ error: 'Product ID is required.' }, { status: 400 });
       const { error } = await supabase.from(PRODUCT_TABLE).delete().eq('product_id', id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (action === 'promo-codes') {
+      const id = String(searchParams.get('id') ?? '');
+      if (!/^\d{1,19}$/.test(id)) return NextResponse.json({ error: 'A valid promo code ID is required.' }, { status: 400 });
+      const { data, error } = await supabase.from(PROMO_TABLE).delete().eq('id', id).select('id,code');
+      if (error) return NextResponse.json({ error: 'Could not delete the promo code.' }, { status: 500 });
+      if (!data || data.length === 0) return NextResponse.json({ error: 'Promo code not found.' }, { status: 404 });
+      console.log(`[promo] deleted id=${id} code=${(data[0] as { code?: string }).code ?? ''} admin=${gate.adminId}`);
       return NextResponse.json({ ok: true });
     }
 
