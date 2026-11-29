@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import OrdersPage from '../../components/OrdersPage';
 
 export const metadata: Metadata = {
-  title: 'Orders | Chitra Electronics',
+  title: 'Orders',
   description: 'Track, edit, or cancel your Chitra orders.',
   robots: {
     index: false,

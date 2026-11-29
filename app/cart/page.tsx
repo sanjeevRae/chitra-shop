@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import CartPage from '../../components/CartPage';
 
 export const metadata: Metadata = {
-  title: 'Cart | Chitra Electronics',
+  title: 'Cart',
   description: 'Review your selected products and proceed to checkout.',
   robots: {
     index: false,

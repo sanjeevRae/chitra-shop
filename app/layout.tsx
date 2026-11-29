@@ -4,6 +4,8 @@ import './globals.css';
 import { StoreProvider } from '../lib/store';
 import { CustomerAuthProvider } from '../lib/customer-context';
 import SiteChrome from '../components/SiteChrome';
+import JsonLd from '../components/JsonLd';
+import { buildStoreJsonLd, buildWebSiteJsonLd } from '../lib/seo';
 
 const dmSans = DM_Sans({ subsets: ['latin'], variable: '--font-dm-sans' });
 
@@ -22,6 +24,29 @@ export const metadata: Metadata = {
     template: '%s | Chitra Tech',
   },
   description: SITE_DESCRIPTION,
+  keywords: [
+    'online shopping Nepal',
+    'electronics store Nepal',
+    'gadgets Kathmandu',
+    'buy power bank Nepal',
+    'mobile accessories Nepal',
+    'Cash on Delivery Nepal',
+    'Chitra Tech',
+  ],
+  // Relative self-canonical: resolves against metadataBase per route, so
+  // pages without their own canonical point at themselves — never at the
+  // homepage. Indexable routes that need a different canonical set their own.
+  alternates: { canonical: './' },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      'max-image-preview': 'large',
+      'max-snippet': -1,
+    },
+  },
   openGraph: {
     type: 'website',
     siteName: SITE_NAME,
@@ -42,6 +67,8 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
     <html lang="en" className={dmSans.variable}>
       <body>
+        <JsonLd data={buildStoreJsonLd()} />
+        <JsonLd data={buildWebSiteJsonLd()} />
         <StoreProvider>
           <CustomerAuthProvider>
             <div className="antialiased">

@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import PurchaseTracker from "../../components/PurchaseTracker";
 
 export const metadata: Metadata = {
-  title: "Thank You for Your Order | TechSelf",
+  title: "Thank You for Your Order",
+  robots: { index: false, follow: false },
 };
 
 export default function ThankYouPage() {

@@ -18,7 +18,6 @@ const STATIC_PAGES: MetadataRoute.Sitemap = [
   { url: `${SITE_URL}/`, changeFrequency: 'daily', priority: 1 },
   { url: `${SITE_URL}/product`, changeFrequency: 'daily', priority: 0.9 },
   { url: `${SITE_URL}/shop/flash-sell`, changeFrequency: 'daily', priority: 0.7 },
-  { url: `${SITE_URL}/shop/just-for-you`, changeFrequency: 'daily', priority: 0.6 },
   { url: `${SITE_URL}/shipping-policy`, changeFrequency: 'yearly', priority: 0.3 },
   { url: `${SITE_URL}/refund-policy`, changeFrequency: 'yearly', priority: 0.3 },
   { url: `${SITE_URL}/terms-of-service`, changeFrequency: 'yearly', priority: 0.3 },
@@ -37,18 +36,25 @@ async function getProductUrls(): Promise<MetadataRoute.Sitemap> {
     for (let offset = 0; offset < MAX_PRODUCTS; offset += BATCH_SIZE) {
       const { data, error } = await supabase
         .from('product')
-        .select('product_id')
+        .select('product_id, updated_at')
         .order('product_id', { ascending: true })
         .range(offset, offset + BATCH_SIZE - 1);
 
       if (error || !data || data.length === 0) break;
 
-      const rows = data as unknown as Array<{ product_id: string | number | null }>;
+      const rows = data as unknown as Array<{
+        product_id: string | number | null;
+        updated_at: string | null;
+      }>;
       for (const row of rows) {
         const id = String(row.product_id ?? '').trim();
         if (!id) continue;
+        const updated = row.updated_at ? new Date(row.updated_at) : null;
         urls.push({
           url: `${SITE_URL}/product/${encodeURIComponent(id)}`,
+          ...(updated && !Number.isNaN(updated.getTime())
+            ? { lastModified: updated }
+            : {}),
           changeFrequency: 'weekly',
           priority: 0.8,
         });

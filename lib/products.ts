@@ -31,6 +31,12 @@ export interface Product {
   sizes?: string[];
   stock?: number;
   specifications?: { label: string; value: string }[];
+  /** Store SKU (never an MPN/GTIN), raw brand and category from the DB row. */
+  sku?: string;
+  brand?: string;
+  category?: string;
+  /** The DB's dedicated SEO description column, when populated. */
+  seoDescription?: string;
   information?: string;
   reviews?: { text: string; name: string; avatar?: string; rating?: number }[];
   /** Cloudinary account that holds this product's images. */

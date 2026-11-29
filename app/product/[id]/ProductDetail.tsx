@@ -365,9 +365,9 @@ export default function ProductDetail({ product }: { product: Product }) {
             <div className="w-full lg:w-1/2">
               <div className="space-y-10">
                 <div>
-                  <h3 className="mb-2.5 font-semibold text-gray-800 text-3xl sm:text-4xl sm:leading-10">
+                  <h1 className="mb-2.5 font-semibold text-gray-800 text-3xl sm:text-4xl sm:leading-10">
                     {product.name}
-                  </h3>
+                  </h1>
                   <div className="flex items-center">
                     <RatingStars rating={product.rating} />
                     <p className="ml-2">

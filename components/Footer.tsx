@@ -263,12 +263,12 @@ export default function Footer() {
           Shop Your Favorites, Anytime        </p>
         </div>
         <div className="flex gap-2.5">
-          <a href="#" target="_blank" rel="noopener noreferrer">
+          <span>
             <img alt="App Store" className="h-10" src="/images/footer/app-store.svg" />
-          </a>
-          <a href="#" target="_blank" rel="noopener noreferrer">
+          </span>
+          <span>
             <img alt="Google Play" className="h-10" src="/images/footer/google-play.svg" />
-          </a>
+          </span>
         </div>
       </div>
       <div className="flex flex-col items-center justify-center gap-3 py-6 lg:items-start lg:py-5 lg:pl-5 xl:pl-16 lg:shrink-0">

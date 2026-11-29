@@ -6,6 +6,14 @@ import type { Product } from '@/lib/products';
 import { parseDbReviews, parseDbSpecs } from '@/lib/product-fields';
 import { toOgImage, OG_WIDTH, OG_HEIGHT } from '@/lib/og-image';
 import ProductDetail from './ProductDetail';
+import JsonLd from '@/components/JsonLd';
+import ShopFaq from '@/components/ShopFaq';
+import ProductPrice from '@/components/ProductPrice';
+import {
+  SITE_URL as SEO_SITE_URL,
+  buildProductJsonLd,
+  buildBreadcrumbJsonLd,
+} from '@/lib/seo';
 
 // Database-only: no hardcoded /product/1 or static params.
 // Unknown IDs render the Next.js 404 (notFound) instead of a placeholder.
@@ -104,6 +112,10 @@ function supabaseRowToProduct(id: string, row: Record<string, unknown>): Product
     colors: colors.length > 0 ? colors : undefined,
     sizes: sizes.length > 0 ? sizes : undefined,
     stock,
+    sku: dbText(row.sku) || undefined,
+    brand: brandText || undefined,
+    category: categoryText || undefined,
+    seoDescription: dbRichText(row.seo_description) || undefined,
     specifications: specifications.length > 0 ? specifications : undefined,
     information: description || undefined,
     reviews: toReviewList(row.reviews),
@@ -122,7 +134,7 @@ const getLiveProduct = cache(async function getLiveProduct(id: string): Promise<
       supabase
         .from('product')
         .select(
-          'name, main_image_url, price, original_price, rating, review_count, stock, description, information, seo_description, brand, category, color, size, specifications, gallery_images_url, reviews',
+          'name, main_image_url, price, original_price, rating, review_count, stock, description, information, seo_description, brand, category, sku, color, size, specifications, gallery_images_url, reviews',
         )
         .eq('product_id', id)
         .maybeSingle(),
@@ -192,7 +204,7 @@ export async function generateMetadata({
 
   if (!product) {
     return {
-      title: 'Product not found | Chitra Tech',
+      title: 'Product not found',
       alternates: { canonical: url },
       openGraph: {
         title: 'Product not found',
@@ -208,7 +220,9 @@ export async function generateMetadata({
     Number(product.price) > 0
       ? `Rs.${Number(product.price).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
       : '';
-  const detail = (product.description || '').replace(/\s+/g, ' ').trim();
+  const detail = (product.seoDescription || product.description || '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const blurb = [priceText, detail || `Buy ${title} at Chitra Tech. Fast delivery across Nepal.`]
     .filter(Boolean)
     .join(' — ')
@@ -245,6 +259,49 @@ export async function generateMetadata({
   };
 }
 
+type RelatedProduct = {
+  id: string;
+  name: string;
+  price: number;
+  originalPrice?: number;
+  image: string;
+  href: string;
+};
+
+// Same-category products for internal linking (server-rendered links help
+// crawlers discover the catalogue from every product page).
+async function getRelatedProducts(product: Product): Promise<RelatedProduct[]> {
+  const category = (product.category ?? '').trim();
+  if (!category) return [];
+  try {
+    const supabase = getSupabaseAdmin();
+    const { data } = await supabase
+      .from('product')
+      .select('product_id, name, price, original_price, main_image_url, stock')
+      .ilike('category', category)
+      .neq('product_id', String(product.id))
+      .order('stock', { ascending: false })
+      .limit(6);
+    return ((data ?? []) as Record<string, unknown>[])
+      .map(row => {
+        const rid = String(row.product_id ?? '').trim();
+        const price = toProductNumber(row.price);
+        const original = row.original_price == null || row.original_price === '' ? NaN : toProductNumber(row.original_price);
+        return {
+          id: rid,
+          name: String(row.name ?? '').trim(),
+          price,
+          originalPrice: Number.isFinite(original) && original > price ? original : undefined,
+          image: String(row.main_image_url ?? '').trim(),
+          href: `/product/${encodeURIComponent(rid)}`,
+        };
+      })
+      .filter(item => item.id && item.name);
+  } catch {
+    return [];
+  }
+}
+
 export default async function ProductPage({
   params,
 }: {
@@ -254,5 +311,65 @@ export default async function ProductPage({
   const product = await getLiveProduct(id);
   if (!product) notFound();
 
-  return <ProductDetail key={id} product={product} />;
+  const url = `${SEO_SITE_URL}/product/${id}`;
+  const images = [product.image, ...(product.images ?? [])]
+    .map(item => absoluteUrl(item))
+    .filter((value, index, all) => value && all.indexOf(value) === index);
+  const productJsonLd = buildProductJsonLd({
+    id,
+    name: product.name,
+    description: (product.seoDescription || product.description || '').replace(/\s+/g, ' ').trim(),
+    images,
+    price: Number(product.price) || 0,
+    stock: Number(product.stock) || 0,
+    brand: product.brand,
+    sku: product.sku,
+    category: product.category,
+    rating: Number(product.rating) || 0,
+    reviewCount: Number(product.reviewCount) || 0,
+    reviews: product.reviews,
+  });
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { name: 'Home', url: `${SEO_SITE_URL}/` },
+    { name: 'Product', url: `${SEO_SITE_URL}/product` },
+    { name: product.name, url },
+  ]);
+  const related = await getRelatedProducts(product);
+
+  return (
+    <>
+      {productJsonLd ? <JsonLd data={productJsonLd} /> : null}
+      <JsonLd data={breadcrumbJsonLd} />
+      <ProductDetail key={id} product={product} />
+      {related.length > 0 ? (
+        <section className="pb-10 lg:pb-16">
+          <div className="max-w-7xl mx-auto px-4 lg:px-6">
+            <h2 className="mb-8 text-2xl sm:text-3xl lg:text-4xl font-medium text-gray-800 -tracking-[1px]">
+              Related products
+            </h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-y-11 gap-x-6 items-stretch">
+              {related.map(item => (
+                <article key={item.id} className="flex h-full flex-col">
+                  <div className="bg-gray-50 block mb-5 rounded-xl relative group overflow-hidden">
+                    <a className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl relative z-10" href={item.href}>
+                      <img className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-110" alt={item.name} src={item.image} loading="lazy" />
+                    </a>
+                  </div>
+                  <div className="mb-4 flex flex-1 flex-col">
+                    <h3 className="flex min-h-12 items-start text-base font-medium text-gray-900">
+                      <a className="line-clamp-2" href={item.href}>
+                        {item.name}
+                      </a>
+                    </h3>
+                    <ProductPrice price={item.price} originalPrice={item.originalPrice} size="sm" />
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : null}
+      <ShopFaq heading="Good to know before you order" />
+    </>
+  );
 }
