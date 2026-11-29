@@ -458,7 +458,8 @@ export default function ProductDetail({ product }: { product: Product }) {
                   )}
                   {/* Three actions: Buy Now + Add to Cart share the first row
                       on mobile, WhatsApp spans full width below them; on
-                      desktop all three sit in one row. Min 48px tap height. */}
+                      desktop all three sit in one row with WhatsApp first,
+                      in front of Buy Now. Min 48px tap height. */}
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
                       {inStock ? (
                         <>
@@ -473,13 +474,13 @@ export default function ProductDetail({ product }: { product: Product }) {
                               addToCart(product.id, qty);
                               router.push('/cart?buy=now');
                             }}
-                            className="inline-flex min-h-12 justify-center text-base leading-5 cursor-pointer focus:ring-3 focus:ring-gray-500/20 items-center bg-black transition hover:bg-gray-800 py-2.5 px-3.5 rounded-lg text-white font-medium"
+                            className="order-1 lg:order-2 inline-flex min-h-12 justify-center text-base leading-5 cursor-pointer focus:ring-3 focus:ring-gray-500/20 items-center bg-black transition hover:bg-gray-800 py-2.5 px-3.5 rounded-lg text-white font-medium"
                           >
                             Buy Now
                           </button>
                           <button
                             onClick={() => addToCart(product.id, qty)}
-                            className="inline-flex min-h-12 justify-center text-base leading-5 cursor-pointer focus:ring-3 focus:ring-teal-500/20 items-center bg-teal-600 transition hover:bg-teal-700 py-2.5 px-3.5 rounded-lg text-white font-medium"
+                            className="order-2 lg:order-3 inline-flex min-h-12 justify-center text-base leading-5 cursor-pointer focus:ring-3 focus:ring-teal-500/20 items-center bg-teal-600 transition hover:bg-teal-700 py-2.5 px-3.5 rounded-lg text-white font-medium"
                           >
                             Add to Cart
                           </button>
@@ -494,7 +495,7 @@ export default function ProductDetail({ product }: { product: Product }) {
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={`Buy ${product.name} on WhatsApp`}
-                            className="col-span-2 lg:col-span-1 inline-flex min-h-12 justify-center gap-2 text-base leading-5 focus:ring-3 focus:ring-green-700/30 items-center bg-[#0f7a3b] transition hover:bg-[#0b5c2c] py-2.5 px-3.5 rounded-lg text-white font-medium"
+                            className="order-3 lg:order-1 col-span-2 lg:col-span-1 inline-flex min-h-12 justify-center gap-2 text-base leading-5 focus:ring-3 focus:ring-green-700/30 items-center bg-[#0f7a3b] transition hover:bg-[#0b5c2c] py-2.5 px-3.5 rounded-lg text-white font-medium"
                           >
                             <WhatsAppIcon />
                             WhatsApp Buy
