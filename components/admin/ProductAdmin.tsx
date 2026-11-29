@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { Product } from '@/data/products';
 import MediaPicker from './MediaPicker';
@@ -41,6 +41,53 @@ const EMPTY_PRODUCT: Product = {
 
 const CACHE_KEY = 'chitra_admin_products_v1';
 const CACHE_MAX_AGE_MS = 5 * 60 * 1000;
+
+// ---- Bulk CSV import -------------------------------------------------------
+type ImportMode = 'create' | 'update' | 'upsert';
+type ImportPreviewRow = {
+  row: number;
+  action: 'create' | 'update';
+  productId: string | null;
+  name: string;
+  price: number | null;
+  changedFields: string[];
+  priceChange: { from: number; to: number } | null;
+};
+type ImportSummary = {
+  totalRows: number; validRows: number; creates: number; updates: number;
+  errorRows: number; created: number; updated: number; failed: number;
+};
+type ImportPreview = {
+  importId: string;
+  mode: string;
+  summary: ImportSummary;
+  rows: ImportPreviewRow[];
+  errors: { row: number; message: string }[];
+};
+type ImportRowResult = { row: number; status: string; productId?: string; message?: string };
+
+const CSV_TEMPLATE = [
+  'product_id,name,price,original_price,stock,brand,sku,category,image_url,gallery_urls,description,information,sizes,colors,specifications,tag,enabled,seo_description',
+  ',Example Wireless Earbuds,2499,3499,25,SoundCore,EXAMPLE-001,Earbuds,https://example.com/earbuds.jpg,https://example.com/earbuds-2.jpg;https://example.com/earbuds-3.jpg,Short product description.,"Battery and care information.",,,Battery: 30 hours;Bluetooth: 5.3,New,true,Buy wireless earbuds online in Nepal.',
+].join('\n');
+
+function csvCell(value: unknown): string {
+  let text = String(value ?? '');
+  // Spreadsheet formula-injection guard for downloaded reports.
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function downloadTextFile(filename: string, text: string, type = 'text/csv') {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 
 // Module-level cache persists across component remounts (in-memory, same page session)
 // Also attach to window to survive module re-evaluation in dev mode
@@ -130,6 +177,12 @@ export default function ProductAdmin() {
   const [cloudinaryAccount, setCloudinaryAccount] = useState<'products_1' | 'products_2' | 'general'>('products_1');
   const [form, setForm] = useState<Product>(EMPTY_PRODUCT);
   const [galleryImages, setGalleryImages] = useState<string[]>([]);
+  const [importMode, setImportMode] = useState<ImportMode>('upsert');
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
+  const [importResults, setImportResults] = useState<ImportRowResult[] | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const perPage = 100;
 
   const load = useCallback(async (force = false) => {
@@ -291,6 +344,84 @@ export default function ProductAdmin() {
     }
   }, [load, editing, closeEditor]);
 
+  const handleCsvFile = useCallback(async (file: File) => {
+    setImportBusy(true);
+    setImportPreview(null);
+    setImportResults(null);
+    setImportProgress('Checking CSV...');
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('mode', importMode);
+      const response = await fetch('/api/admin/products-import?phase=validate', {
+        method: 'POST',
+        body: formData,
+        credentials: 'include',
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setStatus(data.error || 'CSV check failed.');
+        return;
+      }
+      setImportPreview(data as ImportPreview);
+      setStatus('');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'CSV check failed.');
+    } finally {
+      setImportBusy(false);
+      setImportProgress('');
+    }
+  }, [importMode]);
+
+  const runImport = useCallback(async () => {
+    if (!importPreview) return;
+    setImportBusy(true);
+    setImportProgress('Importing...');
+    try {
+      for (let guard = 0; guard < 25; guard += 1) {
+        const response = await fetch('/api/admin/products-import?phase=commit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ importId: importPreview.importId }),
+          credentials: 'include',
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setStatus(data.error || 'Import failed.');
+          return;
+        }
+        if (Array.isArray(data.results)) setImportResults(data.results as ImportRowResult[]);
+        if (data.done) {
+          const s = data.summary as ImportSummary;
+          setStatus(`Import finished: ${s.created} created, ${s.updated} updated, ${s.failed} failed.`);
+          setImportPreview(null);
+          void load(true);
+          return;
+        }
+        setImportProgress(`Importing... ${data.processed} of ${data.total} rows`);
+      }
+      setStatus('Import is taking too long — check the product list, then try again.');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Import failed.');
+    } finally {
+      setImportBusy(false);
+      setImportProgress('');
+    }
+  }, [importPreview, load]);
+
+  const downloadFailedRows = useCallback(() => {
+    const lines: string[] = ['row,product_id,status,message'];
+    for (const e of importPreview?.errors ?? []) {
+      lines.push([e.row, '', 'invalid', e.message].map(csvCell).join(','));
+    }
+    for (const r of importResults ?? []) {
+      if (r.status === 'failed') {
+        lines.push([r.row, r.productId ?? '', 'failed', r.message ?? ''].map(csvCell).join(','));
+      }
+    }
+    downloadTextFile('product-import-failed-rows.csv', lines.join('\n'));
+  }, [importPreview, importResults]);
+
   return (
     <section className="border border-[#e0dbd4] bg-white shadow-[0_18px_50px_rgba(0,0,0,0.06)]">
       {tab === 'list' && (
@@ -322,6 +453,43 @@ export default function ProductAdmin() {
                 >
                   Refresh
                 </button>
+                <select
+                  value={importMode}
+                  onChange={(e) => setImportMode(e.target.value as ImportMode)}
+                  disabled={importBusy}
+                  title="Create only: every row is a new product. Update only: every row must name an existing product_id. Create + update: blank product_id creates, existing product_id updates."
+                  className="h-[42px] border border-[#ded8d0] bg-white px-3 text-sm font-semibold"
+                >
+                  <option value="upsert">CSV: create + update</option>
+                  <option value="create">CSV: create only</option>
+                  <option value="update">CSV: update only</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => csvInputRef.current?.click()}
+                  disabled={importBusy}
+                  className="bg-[#8f1f35] px-5 py-2.5 text-sm font-semibold text-white rounded hover:bg-[#741829] disabled:opacity-50"
+                >
+                  Upload CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile('product-import-template.csv', CSV_TEMPLATE)}
+                  className="border border-[#ded8d0] px-4 py-2.5 text-sm font-semibold hover:bg-[#faf8f5]"
+                >
+                  Template
+                </button>
+                <input
+                  ref={csvInputRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleCsvFile(file);
+                  }}
+                />
                 <Link
                   href="/admin"
                   className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111]"
@@ -331,6 +499,110 @@ export default function ProductAdmin() {
               </div>
             </div>
           </div>
+
+          {(importPreview || importResults || importProgress) && (
+            <div className="border-b border-[#eee8e1] bg-[#fbfaf8] p-5 md:p-7">
+              <h2 className="text-lg font-semibold">CSV product import</h2>
+              <p className="mt-1 text-sm text-[#666]">
+                Blank cells never overwrite existing product data. Use <code>__CLEAR__</code> in a cell to clear that
+                field. Ratings and reviews are never changed by an import. The preview expires after 30 minutes.
+              </p>
+              {importProgress && <p className="mt-3 text-sm font-semibold">{importProgress}</p>}
+              {importPreview && (
+                <>
+                  <p className="mt-3 text-sm">
+                    <strong>{importPreview.summary.validRows}</strong> rows ready:{' '}
+                    <strong>{importPreview.summary.creates}</strong> new products,{' '}
+                    <strong>{importPreview.summary.updates}</strong> updates,{' '}
+                    <strong>{importPreview.summary.errorRows}</strong> rows with errors (skipped).
+                  </p>
+                  {importPreview.rows.length > 0 && (
+                    <div className="mt-3 max-h-72 overflow-auto border border-[#eee8e1] bg-white">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#111] text-white">
+                          <tr>
+                            <th className="px-3 py-2">Row</th>
+                            <th className="px-3 py-2">Action</th>
+                            <th className="px-3 py-2">Product</th>
+                            <th className="px-3 py-2">Price</th>
+                            <th className="px-3 py-2">Changes</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {importPreview.rows.map((r) => (
+                            <tr key={r.row} className="border-t border-[#f0ebe4]">
+                              <td className="px-3 py-2">{r.row}</td>
+                              <td className="px-3 py-2 font-semibold">{r.action === 'create' ? 'NEW' : 'UPDATE'}</td>
+                              <td className="px-3 py-2">{r.name}{r.productId ? ` (#${r.productId})` : ''}</td>
+                              <td className="px-3 py-2">
+                                {r.priceChange
+                                  ? <span className="font-semibold text-[#8f1f35]">Rs. {r.priceChange.from} → Rs. {r.priceChange.to}</span>
+                                  : r.price != null ? `Rs. ${r.price}` : '—'}
+                              </td>
+                              <td className="px-3 py-2">{r.changedFields.length ? r.changedFields.join(', ') : 'no changes'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {importPreview.rows.length < importPreview.summary.validRows && (
+                    <p className="mt-2 text-xs text-[#666]">Showing the first {importPreview.rows.length} of {importPreview.summary.validRows} ready rows.</p>
+                  )}
+                  {importPreview.errors.length > 0 && (
+                    <div className="mt-3 max-h-48 overflow-auto border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+                      {importPreview.errors.map((e) => (
+                        <p key={e.row}>Row {e.row}: {e.message}</p>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mt-4 flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void runImport()}
+                      disabled={importBusy || importPreview.summary.validRows === 0}
+                      className="bg-[#111] px-5 py-2.5 text-sm font-semibold text-white rounded hover:bg-[#333] disabled:opacity-50"
+                    >
+                      Import {importPreview.summary.validRows} products
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportPreview(null)}
+                      disabled={importBusy}
+                      className="border border-[#ded8d0] px-4 py-2.5 text-sm font-semibold hover:bg-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </>
+              )}
+              {importResults && (
+                <div className="mt-3">
+                  <p className="text-sm">
+                    Results: <strong>{importResults.filter((r) => r.status === 'created').length}</strong> created,{' '}
+                    <strong>{importResults.filter((r) => r.status === 'updated').length}</strong> updated,{' '}
+                    <strong>{importResults.filter((r) => r.status === 'failed').length}</strong> failed.
+                  </p>
+                  {importResults.some((r) => r.status === 'failed') && (
+                    <>
+                      <div className="mt-2 max-h-48 overflow-auto border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+                        {importResults.filter((r) => r.status === 'failed').map((r) => (
+                          <p key={r.row}>Row {r.row}{r.productId ? ` (#${r.productId})` : ''}: {r.message}</p>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={downloadFailedRows}
+                        className="mt-3 border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:bg-white"
+                      >
+                        Download failed rows
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="p-5 md:p-7">
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
