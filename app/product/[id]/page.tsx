@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import type { Product } from '@/lib/products';
 import { parseDbReviews, parseDbSpecs } from '@/lib/product-fields';
+import { toOgImage, OG_WIDTH, OG_HEIGHT } from '@/lib/og-image';
 import ProductDetail from './ProductDetail';
 
 // Database-only: no hardcoded /product/1 or static params.
@@ -171,7 +172,7 @@ const getLiveProduct = cache(async function getLiveProduct(id: string): Promise<
 // WhatsApp/Facebook read these so a shared product link shows the product
 // image + name + price. metadataBase in the root layout resolves relative URLs.
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://shop.chitratech.com.np').replace(/\/$/, '');
-const DEFAULT_OG = `${SITE_URL}/images/logo/logo.png`;
+const DEFAULT_OG = `${SITE_URL}/images/og-default.jpg`;
 
 function absoluteUrl(url: string): string {
   const value = (url || '').trim();
@@ -193,15 +194,35 @@ export async function generateMetadata({
     return {
       title: 'Product not found | Chitra Tech',
       alternates: { canonical: url },
-      openGraph: { title: 'Product not found', images: [{ url: DEFAULT_OG }] },
+      openGraph: {
+        title: 'Product not found',
+        images: [{ url: DEFAULT_OG, width: OG_WIDTH, height: OG_HEIGHT, type: 'image/jpeg', alt: 'Chitra Tech' }],
+      },
     };
   }
 
   const title = product.name || 'Product';
-  const blurb =
-    (product.description || '').replace(/\s+/g, ' ').trim().slice(0, 155) ||
-    `Buy ${title} at Chitra Tech. Fast delivery across Nepal.`;
-  const image = absoluteUrl(product.image);
+  // Price first in the preview text: WhatsApp/Facebook show title +
+  // description + image, so the price has to live in the description.
+  const priceText =
+    Number(product.price) > 0
+      ? `Rs.${Number(product.price).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+      : '';
+  const detail = (product.description || '').replace(/\s+/g, ' ').trim();
+  const blurb = [priceText, detail || `Buy ${title} at Chitra Tech. Fast delivery across Nepal.`]
+    .filter(Boolean)
+    .join(' — ')
+    .slice(0, 200);
+  // Share image: a 1200x630 JPEG derived from the product's Cloudinary
+  // image (see lib/og-image.ts). The page's own <img> keeps the original.
+  const og = toOgImage(absoluteUrl(product.image), DEFAULT_OG);
+  const ogImage = {
+    url: og.url,
+    ...(og.width ? { width: og.width } : {}),
+    ...(og.height ? { height: og.height } : {}),
+    ...(og.type ? { type: og.type } : {}),
+    alt: title,
+  };
 
   return {
     title,
@@ -213,13 +234,13 @@ export async function generateMetadata({
       title,
       description: blurb,
       url,
-      images: [{ url: image, alt: title }],
+      images: [ogImage],
     },
     twitter: {
       card: 'summary_large_image',
       title,
       description: blurb,
-      images: [image],
+      images: [og.url],
     },
   };
 }

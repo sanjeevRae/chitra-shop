@@ -11,7 +11,7 @@ const dmSans = DM_Sans({ subsets: ['latin'], variable: '--font-dm-sans' });
 // read these tags to build the link preview card.
 const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://shop.chitratech.com.np').replace(/\/$/, '');
 const SITE_NAME = 'Chitra Tech';
-const OG_IMAGE = `${SITE_URL}/images/logo/logo.png`;
+const OG_IMAGE = `${SITE_URL}/images/og-default.jpg`;
 const SITE_DESCRIPTION =
   'Shop smart devices, audio, accessories and more at Chitra Tech. Fast delivery across Nepal with Cash on Delivery and secure online payment.';
 
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
     title: 'Chitra Tech — Electronics & Accessories Store',
     description: SITE_DESCRIPTION,
     url: SITE_URL,
-    images: [{ url: OG_IMAGE, alt: 'Chitra Tech' }],
+    images: [{ url: OG_IMAGE, width: 1200, height: 630, type: 'image/jpeg', alt: 'Chitra Tech' }],
   },
   twitter: {
     card: 'summary_large_image',
