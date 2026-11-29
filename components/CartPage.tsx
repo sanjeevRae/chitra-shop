@@ -35,9 +35,6 @@ const deliveryOptions: DeliveryOption[] = [
   { id: 'priority', label: 'Priority delivery', detail: 'Not available right now.', fee: 0, eta: '1-2 working days', unavailable: true },
 ];
 
-const VOUCHER_CODE = 'CHITRA10';
-const VOUCHER_RATE = 0.1;
-
 type PlacedOrder = {
   id: string;
   items?: { id?: string; name?: string; price?: number; image?: string; quantity?: number }[];
@@ -78,7 +75,12 @@ export default function CartPage() {
       : 'cart',
   );
   const [voucherCode, setVoucherCode] = useState('');
-  const [appliedVoucher, setAppliedVoucher] = useState('');
+  // Server-validated promo: the discount figure comes from
+  // /api/customer?action=promo-validate, never from client-side math,
+  // and the server re-validates the code again at order placement.
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discount: number } | null>(null);
+  const [promoMessage, setPromoMessage] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
   const [selectedDelivery, setSelectedDelivery] = useState(deliveryOptions[0].id);
   const [shippingAddress, setShippingAddress] = useState({
     fullName: '',
@@ -167,14 +169,63 @@ export default function CartPage() {
   // for unknown ids — those return null and render a loading/unavailable row.
   const resolveProduct = (id: string | number) =>
     cartProducts[String(id)] ?? getProduct(id) ?? null;
-  const discount = useMemo(
-    () =>
-      appliedVoucher.trim().toUpperCase() === VOUCHER_CODE
-        ? Math.round(cartSubtotal * VOUCHER_RATE * 100) / 100
-        : 0,
-    [cartSubtotal, appliedVoucher],
-  );
+  const discount = appliedPromo?.discount ?? 0;
   const total = Math.max(0, cartSubtotal - discount + (deliveryFee ?? 0));
+
+  // A changed cart invalidates the validated discount — the customer
+  // re-applies the code so the summary never shows a stale figure.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clearing a server-validated promo when the cart it was validated against changes
+    setAppliedPromo(null);
+    setPromoMessage('');
+  }, [cart]);
+
+  const applyPromo = async () => {
+    const code = voucherCode.trim();
+    if (!code || promoBusy) return;
+    if (!user) {
+      openLogin();
+      setPromoMessage('Log in or create an account to apply a promo code.');
+      return;
+    }
+    const items = cart.flatMap((line) => {
+      const product = resolveProduct(line.id);
+      if (!product) return [];
+      return [{ product_id: String(line.id), qty: line.qty }];
+    });
+    if (!items.length) {
+      setPromoMessage('Your cart items are still loading. Please try again.');
+      return;
+    }
+    setPromoBusy(true);
+    setPromoMessage('');
+    try {
+      const response = await fetch('/api/customer?action=promo-validate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ code, items }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAppliedPromo(null);
+        setPromoMessage(data.error || "This promo code can't be applied to your order.");
+        return;
+      }
+      setAppliedPromo({ code: String(data.code ?? code.toUpperCase()), discount: Number(data.discount) || 0 });
+      setPromoMessage(`Promo applied — you save ${money(Number(data.discount) || 0)}.`);
+    } catch {
+      setPromoMessage('Could not check the promo code. Please try again.');
+    } finally {
+      setPromoBusy(false);
+    }
+  };
+
+  const removePromo = () => {
+    setAppliedPromo(null);
+    setVoucherCode('');
+    setPromoMessage('');
+  };
 
   const updateAddress = (field: keyof typeof shippingAddress, value: string) => {
     setShippingAddress((current) => ({ ...current, [field]: value }));
@@ -312,11 +363,19 @@ export default function CartPage() {
           items,
           deliveryLocationId: selectedLocation.id,
           expectedDeliveryFee: selectedLocation.rate,
+          promoCode: appliedPromo?.code || undefined,
           shippingAddress: { ...shippingAddress, area: selectedLocation.location },
         }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
+        if (data.code === 'PROMO_INVALID' || data.code === 'PROMO_MIN_NOT_MET') {
+          // The code no longer applies (used, capped, expired, or the
+          // minimum is no longer met) — drop the stale discount so the
+          // summary matches what a retry would charge.
+          setAppliedPromo(null);
+          setPromoMessage(data.error || '');
+        }
         if (data.code === 'DELIVERY_RATE_CHANGED') {
           // Refresh the district list so the summary shows the new rate,
           // then let the customer review and place the order again.
@@ -628,18 +687,29 @@ export default function CartPage() {
                 <input
                   value={voucherCode}
                   onChange={(event) => setVoucherCode(event.target.value)}
-                  placeholder="Enter voucher code"
-                  className="h-12 min-w-0 flex-1 border border-[#dedede] px-4 text-sm outline-none focus:border-[#111]"
+                  placeholder="Enter promo code"
+                  disabled={!!appliedPromo}
+                  className="h-12 min-w-0 flex-1 border border-[#dedede] px-4 text-sm outline-none focus:border-[#111] disabled:bg-[#f5f5f5]"
                 />
-                <button
-                  onClick={() => setAppliedVoucher(voucherCode.trim())}
-                  className="h-12 bg-[#111] px-5 text-sm font-semibold text-white cursor-pointer"
-                >
-                  Apply
-                </button>
+                {appliedPromo ? (
+                  <button
+                    onClick={removePromo}
+                    className="h-12 border border-[#111] px-5 text-sm font-semibold cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => void applyPromo()}
+                    disabled={promoBusy || !voucherCode.trim()}
+                    className="h-12 bg-[#111] px-5 text-sm font-semibold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {promoBusy ? 'Checking…' : 'Apply'}
+                  </button>
+                )}
               </div>
-              {appliedVoucher && !discount && (
-                <p className="mt-2 text-xs text-[#8f1f35]">Voucher not applied. Try {VOUCHER_CODE}.</p>
+              {promoMessage && (
+                <p className={`mt-2 text-xs ${appliedPromo ? 'text-emerald-700' : 'text-[#8f1f35]'}`}>{promoMessage}</p>
               )}
 
               <div className="mt-6 space-y-4 text-sm">
@@ -648,7 +718,7 @@ export default function CartPage() {
                   <span>{money(cartSubtotal)}</span>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <span className="text-[#666]">Voucher discount</span>
+                  <span className="text-[#666]">Promo discount{appliedPromo ? ` (${appliedPromo.code})` : ''}</span>
                   <span>{discount ? `- ${money(discount)}` : money(0)}</span>
                 </div>
                 <div className="flex justify-between gap-4">

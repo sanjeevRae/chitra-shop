@@ -3,7 +3,21 @@ import { randomInt, randomBytes } from 'node:crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { sendEmail } from '@/lib/order-emails';
 import { validateOrigin } from '@/lib/csrf';
-import { authLimiter, otpLimiter } from '@/lib/rate-limit';
+import { authLimiter, otpLimiter, promoLimiter } from '@/lib/rate-limit';
+import {
+  PROMO_INVALID_MESSAGE,
+  PROMO_TABLE,
+  claimRedemption,
+  decodePromoType,
+  evaluatePromo,
+  getPromoUsage,
+  normalizePromoCode,
+  recordRedemption,
+  releaseRedemption,
+  type PromoCartLine,
+  type PromoEvaluation,
+  type PromoRow,
+} from '@/lib/promo-codes';
 import { isTimingSafeEqualString } from '@/lib/timing-safe';
 import { safeError } from '@/lib/api-error';
 import {
@@ -620,6 +634,130 @@ async function updateOrder(request: Request) {
   return NextResponse.json({ ok: true, order: toCustomerOrder(data as OrderDbRow) });
 }
 
+type PromoOutcome =
+  | {
+      ok: true;
+      evaluation: Extract<PromoEvaluation, { ok: true }>;
+      code: string;
+      scopeText: string;
+      promoId: number | string;
+      maxUses: number | null;
+    }
+  | { ok: false; evaluation: Extract<PromoEvaluation, { ok: false }> };
+
+/**
+ * Full server-side promo evaluation for a priced cart: code lookup,
+ * expiry, scope eligibility, once-per-account, usage cap, minimum order.
+ * Shared by promo-validate (preview) and checkout (authoritative — the
+ * preview result is never trusted at placement time).
+ */
+async function evaluateCodeForLines(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  customerId: string,
+  rawCode: unknown,
+  lines: PromoCartLine[],
+): Promise<PromoOutcome> {
+  const invalid: PromoOutcome = { ok: false, evaluation: { ok: false, reason: 'invalid' } };
+  const normalized = normalizePromoCode(typeof rawCode === 'string' ? rawCode : '');
+  if ('error' in normalized) return invalid;
+  const { data: promoData, error: promoError } = await supabase
+    .from(PROMO_TABLE)
+    .select('id,code,discount,discount_type,type,created_at,expire')
+    .eq('code', normalized.code)
+    .maybeSingle();
+  if (promoError || !promoData) return invalid;
+  const row = promoData as PromoRow;
+  const terms = decodePromoType(row.type);
+  let categoryName: string | null = null;
+  if (terms.scope.kind === 'category') {
+    const { data: cat } = await supabase
+      .from('category')
+      .select('name')
+      .eq('id', terms.scope.categoryId)
+      .maybeSingle();
+    categoryName = cat ? String((cat as { name?: unknown }).name ?? '') : null;
+  }
+  let usage: { totalUses: number; usedByCustomer: boolean };
+  try {
+    usage = await getPromoUsage(supabase, row, customerId);
+  } catch {
+    return invalid;
+  }
+  const evaluation = evaluatePromo({
+    row,
+    lines,
+    categoryName,
+    usedByCustomer: usage.usedByCustomer,
+    totalUses: usage.totalUses,
+  });
+  if (!evaluation.ok) return { ok: false, evaluation };
+  return {
+    ok: true,
+    evaluation,
+    code: normalized.code,
+    scopeText: String(row.type ?? ''),
+    promoId: row.id,
+    maxUses: terms.maxUses,
+  };
+}
+
+function promoFailureResponse(evaluation: Extract<PromoEvaluation, { ok: false }>) {
+  if (evaluation.reason === 'shortfall') {
+    return NextResponse.json(
+      {
+        error: `Add Rs. ${evaluation.shortfall} more of eligible items to use this code.`,
+        code: 'PROMO_MIN_NOT_MET',
+      },
+      { status: 400 },
+    );
+  }
+  return NextResponse.json({ error: PROMO_INVALID_MESSAGE, code: 'PROMO_INVALID' }, { status: 400 });
+}
+
+async function promoValidate(request: Request) {
+  const supabase = getSupabaseAdmin();
+  const customerId = await getSessionCustomerId(supabase, getSessionToken(request));
+  if (!customerId) return jsonError('Please log in to apply a promo code.', 401);
+  const limit = promoLimiter.check(`promo:${customerId}`);
+  if (!limit.allowed) {
+    return jsonError('Too many promo code attempts. Please wait a few minutes and try again.', 429);
+  }
+  const payload = asRecord(await request.json().catch(() => ({})));
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const qtyByProduct = new Map<string, number>();
+  for (const item of items as Array<Record<string, unknown>>) {
+    const pid = String(item?.product_id ?? '').trim();
+    const qty = Math.floor(Number(item?.qty ?? 0));
+    if (!pid || !Number.isFinite(qty) || qty <= 0) continue;
+    qtyByProduct.set(pid, (qtyByProduct.get(pid) ?? 0) + qty);
+  }
+  if (!qtyByProduct.size) return jsonError('Your cart is empty.', 400);
+  const { data: products, error: productError } = await supabase
+    .from('product')
+    .select('product_id, price, category')
+    .in('product_id', [...qtyByProduct.keys()]);
+  if (productError) return jsonError('Could not check the promo code. Please try again.', 500);
+  const productMap = new Map(
+    ((products ?? []) as Array<{ product_id: string; price: number; category?: string | null }>).map(
+      (p) => [String(p.product_id), p],
+    ),
+  );
+  const lines: PromoCartLine[] = [];
+  for (const [pid, qty] of qtyByProduct) {
+    const product = productMap.get(pid);
+    if (!product) continue;
+    lines.push({ productId: pid, categoryName: String(product.category ?? ''), unitPrice: Number(product.price) || 0, qty });
+  }
+  const outcome = await evaluateCodeForLines(supabase, customerId, payload.code, lines);
+  if (!outcome.ok) return promoFailureResponse(outcome.evaluation);
+  return NextResponse.json({
+    ok: true,
+    code: outcome.code,
+    discount: outcome.evaluation.discount,
+    eligibleSubtotal: outcome.evaluation.eligibleSubtotal,
+  });
+}
+
 async function checkout(request: Request) {
   const supabase = getSupabaseAdmin();
   const customerId = await getSessionCustomerId(supabase, getSessionToken(request));
@@ -705,12 +843,12 @@ async function checkout(request: Request) {
 
   const { data: products, error: productError } = await supabase
     .from('product')
-    .select('product_id, price, stock')
+    .select('product_id, price, stock, category')
     .in('product_id', productIds);
   if (productError) return jsonError(productError.message, 500);
 
   const productMap = new Map(
-    ((products ?? []) as Array<{ product_id: string; price: number; stock: number }>).map(
+    ((products ?? []) as Array<{ product_id: string; price: number; stock: number; category?: string | null }>).map(
       (p) => [p.product_id, p]
     )
   );
@@ -729,11 +867,58 @@ async function checkout(request: Request) {
   // Delivery fee was resolved from the DL table above (deliveryFee) —
   // never from client input.
 
-  // Discounts are only applied from validated server-side coupon records (not yet implemented).
-  // Client-supplied discount is ignored entirely.
-  const discount = 0;
+  // Promo code: fully re-validated here against the authoritative cart
+  // (the promo-validate preview is never trusted). Any client-supplied
+  // discount figure is ignored; only the evaluated discount counts. A
+  // code that fails at placement rejects the order — the customer is
+  // never silently charged full price after seeing a discounted total.
+  const orderId = newPublicId('ORD');
+  let discount = 0;
+  let appliedPromo: {
+    code: string;
+    scopeText: string;
+    eligibleSubtotal: number;
+    claimMode: 'strict' | 'deferred';
+  } | null = null;
+  const rawPromoCode = typeof payload.promoCode === 'string' ? payload.promoCode.trim() : '';
+  if (rawPromoCode) {
+    const limit = promoLimiter.check(`promo:${customerId}`);
+    if (!limit.allowed) {
+      return jsonError('Too many promo code attempts. Please wait a few minutes and try again.', 429);
+    }
+    const lines: PromoCartLine[] = orderItems.map((item) => {
+      const product = productMap.get(String(item.product_id));
+      return {
+        productId: String(item.product_id),
+        categoryName: String(product?.category ?? ''),
+        unitPrice: Number(item.price) || 0,
+        qty: item.qty,
+      };
+    });
+    const outcome = await evaluateCodeForLines(supabase, customerId, rawPromoCode, lines);
+    if (!outcome.ok) return promoFailureResponse(outcome.evaluation);
+    discount = outcome.evaluation.discount;
+    const claim = await claimRedemption(supabase, {
+      promoId: outcome.promoId,
+      code: outcome.code,
+      customerId,
+      orderId,
+      discount,
+      eligibleSubtotal: outcome.evaluation.eligibleSubtotal,
+      maxUses: outcome.maxUses,
+    });
+    if (claim.mode === 'rejected') {
+      return NextResponse.json({ error: PROMO_INVALID_MESSAGE, code: 'PROMO_INVALID' }, { status: 400 });
+    }
+    appliedPromo = {
+      code: outcome.code,
+      scopeText: outcome.scopeText,
+      eligibleSubtotal: outcome.evaluation.eligibleSubtotal,
+      claimMode: claim.mode,
+    };
+  }
 
-  const total = subtotal - discount + deliveryFee;
+  const total = Math.max(0, subtotal - discount) + deliveryFee;
   const now = new Date().toISOString();
 
   const { data: account, error: accountError } = await supabase
@@ -748,7 +933,7 @@ async function checkout(request: Request) {
   // shippingAddress was validated and built from the DL lookup above.
 
   const order: Record<string, unknown> = {
-    id: newPublicId('ORD'),
+    id: orderId,
     user_id: customerId,
     customer: {
       id: customer.id,
@@ -771,7 +956,27 @@ async function checkout(request: Request) {
 
   // Atomic transaction: insert order, then decrement stock for each product
   const { data, error } = await supabase.from('orders').insert(order).select('*').single();
-  if (error) return jsonError(error.message, 500);
+  if (error) {
+    // A strict-mode promo claim was already recorded for this order id —
+    // release it so a failed placement never consumes the customer's use.
+    if (appliedPromo?.claimMode === 'strict') await releaseRedemption(supabase, orderId);
+    return jsonError(error.message, 500);
+  }
+
+  // Fallback-mode redemption record (strict mode already claimed it).
+  if (appliedPromo?.claimMode === 'deferred') {
+    const logError = await recordRedemption(supabase, {
+      orderId,
+      code: appliedPromo.code,
+      discount,
+      eligibleSubtotal: appliedPromo.eligibleSubtotal,
+      customerId,
+      scope: appliedPromo.scopeText,
+    });
+    if (logError) {
+      console.error(`[promo] CRITICAL: redemption log failed for order=${orderId} code=${appliedPromo.code}: ${logError}`);
+    }
+  }
 
   // Decrement stock for each purchased product
   for (const item of orderItems) {
@@ -1045,6 +1250,7 @@ export async function POST(request: Request) {
     if (action === 'send-otp') return await sendSignupOtp(request);
     if (action === 'verify-otp') return await verifySignupOtp(request);
     if (action === 'checkout') return await checkout(request);
+    if (action === 'promo-validate') return await promoValidate(request);
     if (action === 'reviews') return await saveReview(request);
     if (action === 'logout') return await logout(request);
     if (action === 'forgot') return await forgotPassword(request);

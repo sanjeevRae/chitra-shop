@@ -11,6 +11,9 @@ type Promo = {
   created_at: string | null;
   expire: string | null;
   status?: 'unexpired' | 'expired' | 'no-expiry';
+  minOrder?: number | null;
+  maxUses?: number | null;
+  usedCount?: number;
 };
 
 type Category = { id: string; name: string };
@@ -26,7 +29,8 @@ function generateCode(): string {
 }
 
 function scopeLabel(promo: Promo, categories: Category[]): string {
-  const type = String(promo.type ?? 'all');
+  // `type` may carry '|min:…' / '|max:…' segments after the scope segment.
+  const type = String(promo.type ?? 'all').split('|')[0];
   if (type.startsWith('category:')) {
     const id = type.slice('category:'.length);
     const cat = categories.find((c) => c.id === id);
@@ -62,6 +66,8 @@ export default function PromoAdmin() {
   const [scopeKind, setScopeKind] = useState<ScopeKind>('all');
   const [categoryId, setCategoryId] = useState('');
   const [picked, setPicked] = useState<PickedProduct[]>([]);
+  const [minOrder, setMinOrder] = useState('');
+  const [maxUses, setMaxUses] = useState('');
   const [expire, setExpire] = useState('');
   const [formError, setFormError] = useState('');
 
@@ -136,6 +142,8 @@ export default function PromoAdmin() {
           discount: discount.trim(),
           discountType,
           scope,
+          minOrder: minOrder.trim() || undefined,
+          maxUses: maxUses.trim() || undefined,
           expire: expire || null,
         }),
       });
@@ -148,6 +156,8 @@ export default function PromoAdmin() {
       setCode('');
       setDiscount('');
       setPicked([]);
+      setMinOrder('');
+      setMaxUses('');
       setExpire('');
       setQuery('');
       await load();
@@ -156,7 +166,7 @@ export default function PromoAdmin() {
     } finally {
       setBusy(false);
     }
-  }, [code, discount, discountType, scopeKind, categoryId, picked, expire, load]);
+  }, [code, discount, discountType, scopeKind, categoryId, picked, minOrder, maxUses, expire, load]);
 
   const remove = useCallback(async (promo: Promo) => {
     setBusy(true);
@@ -196,9 +206,9 @@ export default function PromoAdmin() {
         <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8f1f35]">Promo codes</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight">Promo code</h1>
         <p className="mt-2 text-sm text-[#666]">Create and remove discount codes stored in the promo_code table.</p>
-        <p className="mt-3 border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          Note: checkout redemption is not enabled yet — codes created here are saved and ready, but customers
-          cannot use them at checkout until checkout support is added.
+        <p className="mt-3 border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          Live at checkout: customers can apply these codes in the cart. Each account can use a code only once,
+          and a cancelled order does not give the use back.
         </p>
       </div>
 
@@ -327,6 +337,30 @@ export default function PromoAdmin() {
           </div>
 
           <div>
+            <label className="mb-1 block text-sm font-semibold">Minimum order amount (Rs, optional)</label>
+            <input
+              value={minOrder}
+              onChange={(e) => setMinOrder(e.target.value)}
+              placeholder="e.g. 2000 — blank = no minimum"
+              inputMode="decimal"
+              className={inputCls}
+            />
+            <p className="mt-1 text-xs text-[#666]">The code only works when the eligible items total at least this much. The delivery fee never counts toward it.</p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-semibold">Maximum total uses (optional)</label>
+            <input
+              value={maxUses}
+              onChange={(e) => setMaxUses(e.target.value)}
+              placeholder="e.g. 144 — blank = unlimited until expiry"
+              inputMode="numeric"
+              className={inputCls}
+            />
+            <p className="mt-1 text-xs text-[#666]">How many customers can use this code in total. Each account can use a code only once.</p>
+          </div>
+
+          <div>
             <label className="mb-1 block text-sm font-semibold">Expiry date (optional)</label>
             <input
               type="date"
@@ -388,6 +422,7 @@ export default function PromoAdmin() {
                   <th className="px-4 py-3 font-semibold">Code</th>
                   <th className="px-4 py-3 font-semibold">Discount</th>
                   <th className="px-4 py-3 font-semibold">Applies to</th>
+                  <th className="px-4 py-3 font-semibold">Used</th>
                   <th className="px-4 py-3 font-semibold">Expires</th>
                   <th className="px-4 py-3 font-semibold">Status</th>
                   <th className="px-4 py-3 font-semibold">Created</th>
@@ -408,7 +443,17 @@ export default function PromoAdmin() {
                       </button>
                     </td>
                     <td className="px-4 py-3">{discountLabel(promo)}</td>
-                    <td className="px-4 py-3">{scopeLabel(promo, categories)}</td>
+                    <td className="px-4 py-3">
+                      {scopeLabel(promo, categories)}
+                      {promo.minOrder != null && (
+                        <span className="block text-xs text-[#666]">Min. order Rs. {promo.minOrder}</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {promo.usedCount ?? 0}
+                      {promo.maxUses != null ? ` / ${promo.maxUses}` : ''}
+                      {promo.maxUses == null && <span className="block text-xs text-[#666]">unlimited</span>}
+                    </td>
                     <td className="px-4 py-3">{promo.expire ? String(promo.expire).slice(0, 10) : 'No expiry'}</td>
                     <td className="px-4 py-3">
                       <span className={promo.status === 'expired' ? 'font-semibold text-red-700' : 'font-semibold text-emerald-700'}>
@@ -429,7 +474,7 @@ export default function PromoAdmin() {
                 ))}
                 {promos.length === 0 && !status && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-6 text-center text-[#666]">No promo codes yet. Create the first one.</td>
+                    <td colSpan={8} className="px-4 py-6 text-center text-[#666]">No promo codes yet. Create the first one.</td>
                   </tr>
                 )}
               </tbody>

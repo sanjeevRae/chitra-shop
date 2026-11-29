@@ -20,13 +20,17 @@ import { rowToProduct, saveProductRow, type ProductRow } from '@/lib/product-sav
 import {
   PROMO_TABLE,
   canonicalProductIds,
-  encodeScope,
+  decodePromoType,
+  encodePromoType,
   generatePromoCode,
+  getRedemptionCounts,
   isUniqueViolation,
   normalizePromoCode,
   promoStatus,
   validateDiscount,
   validateExpire,
+  validateMaxUses,
+  validateMinOrder,
   type PromoRow,
   type PromoScope,
 } from '@/lib/promo-codes';
@@ -293,7 +297,17 @@ export async function GET(request: Request) {
         .order('created_at', { ascending: false })
         .limit(200);
       if (error) return NextResponse.json({ error: 'Could not load promo codes.' }, { status: 500 });
-      const promos = ((data ?? []) as PromoRow[]).map((row) => ({ ...row, status: promoStatus(row) }));
+      const counts = await getRedemptionCounts(supabase);
+      const promos = ((data ?? []) as PromoRow[]).map((row) => {
+        const terms = decodePromoType(row.type);
+        return {
+          ...row,
+          status: promoStatus(row),
+          minOrder: terms.minOrder,
+          maxUses: terms.maxUses,
+          usedCount: counts.get(String(row.code)) ?? 0,
+        };
+      });
       return NextResponse.json({ promos });
     }
 
@@ -538,6 +552,10 @@ export async function PUT(request: Request) {
       if ('error' in discountCheck) return NextResponse.json({ error: discountCheck.error }, { status: 400 });
       const expireCheck = validateExpire(body?.expire);
       if ('error' in expireCheck) return NextResponse.json({ error: expireCheck.error }, { status: 400 });
+      const minOrderCheck = validateMinOrder(body?.minOrder);
+      if ('error' in minOrderCheck) return NextResponse.json({ error: minOrderCheck.error }, { status: 400 });
+      const maxUsesCheck = validateMaxUses(body?.maxUses);
+      if ('error' in maxUsesCheck) return NextResponse.json({ error: maxUsesCheck.error }, { status: 400 });
 
       const scopeRaw = (body?.scope ?? {}) as { kind?: string; categoryId?: string; productIds?: unknown };
       let scope: PromoScope;
@@ -566,7 +584,7 @@ export async function PUT(request: Request) {
       const base = {
         discount: discountCheck.discount,
         discount_type: discountCheck.discountType,
-        type: encodeScope(scope),
+        type: encodePromoType(scope, { minOrder: minOrderCheck.minOrder, maxUses: maxUsesCheck.maxUses }),
         expire: expireCheck.expire,
       };
 
@@ -700,6 +718,19 @@ export async function DELETE(request: Request) {
     if (action === 'promo-codes') {
       const id = String(searchParams.get('id') ?? '');
       if (!/^\d{1,19}$/.test(id)) return NextResponse.json({ error: 'A valid promo code ID is required.' }, { status: 400 });
+      // A code customers have already redeemed is a historical record:
+      // deleting it would let the same code text be recreated and break
+      // the once-per-account rule, so it can no longer be removed.
+      const { data: existing } = await supabase.from(PROMO_TABLE).select('id,code').eq('id', id).maybeSingle();
+      if (!existing) return NextResponse.json({ error: 'Promo code not found.' }, { status: 404 });
+      const counts = await getRedemptionCounts(supabase);
+      const usedCount = counts.get(String((existing as { code?: string }).code ?? '')) ?? 0;
+      if (usedCount > 0) {
+        return NextResponse.json(
+          { error: `This code has been used by ${usedCount} customer${usedCount === 1 ? '' : 's'} and can't be deleted. Let it expire instead — its history must stay intact.` },
+          { status: 409 },
+        );
+      }
       const { data, error } = await supabase.from(PROMO_TABLE).delete().eq('id', id).select('id,code');
       if (error) return NextResponse.json({ error: 'Could not delete the promo code.' }, { status: 500 });
       if (!data || data.length === 0) return NextResponse.json({ error: 'Promo code not found.' }, { status: 404 });

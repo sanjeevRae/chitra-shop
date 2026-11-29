@@ -53,3 +53,7 @@ export const otpLimiter = new RateLimiter(5, 5 * 60 * 1000);
 
 // apiLimiter: 30 requests per 10 seconds per identifier
 export const apiLimiter = new RateLimiter(30, 10 * 1000);
+
+// promoLimiter: 10 promo-code validation attempts per 10 minutes per
+// customer — blunts code-guessing while leaving honest shoppers room.
+export const promoLimiter = new RateLimiter(10, 10 * 60 * 1000);
