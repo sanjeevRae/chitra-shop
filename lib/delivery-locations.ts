@@ -42,6 +42,8 @@ export function districtDisplayName(location: string): string {
     .join(' ');
 }
 
+// Dropdown options show the district name only — the rate appears in the
+// delivery card and order summary once a district is selected.
 export function districtOptionLabel(location: DeliveryLocation): string {
-  return `${districtDisplayName(location.location)} — Rs. ${Math.round(location.rate).toLocaleString('en-NP')}`;
+  return districtDisplayName(location.location);
 }
