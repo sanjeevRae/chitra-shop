@@ -10,7 +10,7 @@ const ALLOWED_PATHS = new Set([
   'herobanners',
 ]);
 
-const SUPPORTED_ACTIONS = new Set(['notice', 'categories', 'collections', 'featured', 'hero', 'herobanners', 'product', 'products', 'tracking']);
+const SUPPORTED_ACTIONS = new Set(['notice', 'categories', 'collections', 'featured', 'hero', 'herobanners', 'product', 'products', 'tracking', 'delivery-locations']);
 
 // Reads the Meta Pixel row the admin dashboard owns: cms_items at
 // path='settings' / item_id='meta-pixel', data = { pixelId, enabled }.
@@ -138,6 +138,43 @@ export async function GET(request: Request) {
       const legacy = await supabase.from('cms_items').select('item_id,data').eq('path', legacyPath);
       if (legacy.error) return NextResponse.json({ error: legacy.error.message }, { status: 500 });
       return NextResponse.json({ items: (legacy.data ?? []).map(item => ({ id: item.item_id, ...(item.data ?? {}) })) });
+    }
+
+    // Delivery districts + rates from the dedicated `DL` table
+    // (id/location/rate). Read server-side only: DL has no public RLS
+    // policy, so the anon key cannot (and must not) read it directly.
+    // Only these three fields ever leave the server. Rates change rarely,
+    // so the response carries a short edge cache; checkout re-reads the
+    // authoritative rate from DL at order time regardless.
+    if (action === 'delivery-locations') {
+      const { data, error } = await supabase
+        .from('DL')
+        .select('id,location,rate')
+        .order('location', { ascending: true });
+      if (error) {
+        return NextResponse.json({ error: 'Could not load delivery locations.' }, { status: 500 });
+      }
+      const items = (data ?? [])
+        .map((row) => {
+          const record = row as Record<string, unknown>;
+          return {
+            id: Number(record.id),
+            location: String(record.location ?? '').trim(),
+            rate: Number(record.rate),
+          };
+        })
+        .filter(
+          (item) =>
+            Number.isInteger(item.id) &&
+            item.id > 0 &&
+            item.location !== '' &&
+            Number.isFinite(item.rate) &&
+            item.rate >= 0,
+        );
+      return NextResponse.json(
+        { items },
+        { headers: { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' } },
+      );
     }
 
     // Public Meta Pixel config — no `path` required (placed before the path

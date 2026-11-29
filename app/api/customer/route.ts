@@ -602,7 +602,7 @@ async function updateOrder(request: Request) {
   const draft = asRecord(payload.shippingAddress);
   const required = ['fullName', 'phone', 'city', 'area', 'address'];
   if (required.some((field) => !asText(draft[field]).trim())) {
-    return jsonError('Fill in name, phone, city, area, and address.');
+    return jsonError('Fill in name, phone, city, district, and address.');
   }
   const shippingAddress: Record<string, string> = {};
   const merged = { ...asRecord(existing.shipping_address), ...draft };
@@ -628,10 +628,79 @@ async function checkout(request: Request) {
   const items = Array.isArray(payload.items) ? payload.items : [];
   if (!items.length) return jsonError('Your cart is empty.', 400);
 
+  // Delivery location: the client sends only the DL row id. The district
+  // name and rate are read from the DL table here — anything the client
+  // claims about the fee or the district name is ignored.
+  const deliveryLocationId = Number(payload.deliveryLocationId);
+  if (!Number.isInteger(deliveryLocationId) || deliveryLocationId <= 0) {
+    return jsonError('Select your delivery district.', 400);
+  }
+  const { data: dlRow, error: dlError } = await supabase
+    .from('DL')
+    .select('id,location,rate')
+    .eq('id', deliveryLocationId)
+    .maybeSingle();
+  if (dlError) return jsonError('Could not verify the delivery location. Please try again.', 500);
+  if (!dlRow) return jsonError('Invalid delivery location.', 400);
+  const dlRecord = dlRow as Record<string, unknown>;
+  const deliveryLocation = String(dlRecord.location ?? '').trim();
+  const deliveryFee = Number(dlRecord.rate);
+  if (!deliveryLocation || !Number.isFinite(deliveryFee) || deliveryFee < 0) {
+    return jsonError('Delivery is not available for the selected district right now.', 500);
+  }
+  // Stale-quote guard: if the rate changed after the customer loaded the
+  // checkout, do not place the order at a fee they never saw — ask them to
+  // review the updated total first. The expected fee is comparison-only;
+  // the DL rate above is always what gets charged.
+  if (payload.expectedDeliveryFee != null && Number(payload.expectedDeliveryFee) !== deliveryFee) {
+    return NextResponse.json(
+      {
+        error: 'The delivery fee for your district has changed. Please review the updated total and place your order again.',
+        code: 'DELIVERY_RATE_CHANGED',
+      },
+      { status: 409 },
+    );
+  }
+
+  // Shipping address: validated and sanitised here (trimmed, length-capped).
+  // The district stored in `area` is the canonical DL name from the lookup
+  // above, never the client-sent string.
+  const rawAddress = asRecord(payload.shippingAddress);
+  const cleanField = (value: unknown, max: number) => asText(value).trim().slice(0, max);
+  const shippingAddress: Record<string, unknown> = {
+    fullName: cleanField(rawAddress.fullName, 100),
+    phone: cleanField(rawAddress.phone, 20),
+    email: cleanField(rawAddress.email, 120),
+    city: cleanField(rawAddress.city, 100),
+    area: deliveryLocation,
+    address: cleanField(rawAddress.address, 500),
+    landmark: cleanField(rawAddress.landmark, 150),
+    deliveryLocationId,
+  };
+  if (!shippingAddress.fullName) return jsonError('Enter the full name for delivery.', 400);
+  const phoneDigits = String(shippingAddress.phone).replace(/\D/g, '');
+  if (phoneDigits.length < 9 || phoneDigits.length > 15) {
+    return jsonError('Enter a valid phone number for delivery.', 400);
+  }
+  if (!shippingAddress.city) return jsonError('Enter your city / municipality.', 400);
+  if (!shippingAddress.address) return jsonError('Enter the full delivery address.', 400);
+  if (
+    shippingAddress.email &&
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(shippingAddress.email))
+  ) {
+    return jsonError('Enter a valid email address, or leave it empty.', 400);
+  }
+
+  // Aggregate duplicate product rows before pricing/stock checks.
+  const qtyByProduct = new Map<string, number>();
+  for (const item of items as Array<Record<string, unknown>>) {
+    const pid = String(item?.product_id ?? '').trim();
+    const qty = Math.floor(Number(item?.qty ?? 0));
+    if (!pid || !Number.isFinite(qty) || qty <= 0) continue;
+    qtyByProduct.set(pid, (qtyByProduct.get(pid) ?? 0) + qty);
+  }
   // Look up authoritative product prices from database — never trust client-supplied prices
-  const productIds = items
-    .map((i: Record<string, unknown>) => String(i?.product_id ?? '').trim())
-    .filter(Boolean);
+  const productIds = [...qtyByProduct.keys()];
   if (!productIds.length) return jsonError('No valid product IDs in cart.', 400);
 
   const { data: products, error: productError } = await supabase
@@ -648,10 +717,8 @@ async function checkout(request: Request) {
 
   let subtotal = 0;
   const orderItems: Array<{ product_id: string; qty: number; price: number }> = [];
-  for (const item of items) {
-    const pid = String(item.product_id ?? '').trim();
-    const qty = Math.floor(Number(item.qty ?? 0));
-    if (!pid || qty <= 0) continue;
+  for (const [pid, qty] of qtyByProduct) {
+    if (qty > 999) return jsonError(`Quantity too large for product ${pid}.`, 400);
     const product = productMap.get(pid);
     if (!product) return jsonError(`Product not found: ${pid}`, 400);
     if (qty > product.stock) return jsonError(`Insufficient stock for product ${pid}. Available: ${product.stock}`, 400);
@@ -659,8 +726,8 @@ async function checkout(request: Request) {
     orderItems.push({ product_id: pid, qty, price: product.price });
   }
 
-  // Delivery fee from server-side rules (flat rate — never from client input)
-  const deliveryFee = 0;
+  // Delivery fee was resolved from the DL table above (deliveryFee) —
+  // never from client input.
 
   // Discounts are only applied from validated server-side coupon records (not yet implemented).
   // Client-supplied discount is ignored entirely.
@@ -678,7 +745,7 @@ async function checkout(request: Request) {
   if (!account) return jsonError('Account not found.', 404);
   const customer = account as CustomerRow;
 
-  const shippingAddress = asRecord(payload.shippingAddress);
+  // shippingAddress was validated and built from the DL lookup above.
 
   const order: Record<string, unknown> = {
     id: newPublicId('ORD'),
@@ -693,7 +760,7 @@ async function checkout(request: Request) {
     subtotal,
     discount,
     delivery_fee: deliveryFee,
-    delivery_label: 'Standard delivery',
+    delivery_label: `Standard delivery — ${deliveryLocation}`,
     total,
     payment_method: 'Cash on Delivery',
     status: 'pending_cod',

@@ -5,6 +5,11 @@ import Link from 'next/link';
 import { RefreshCcw, ShoppingBag, Star, XCircle } from 'lucide-react';
 import { useCustomerAuth } from '../lib/customer-context';
 import { getProductWithPlaceholder } from '../lib/products';
+import {
+  districtOptionLabel,
+  fetchDeliveryLocations,
+  type DeliveryLocation,
+} from '../lib/delivery-locations';
 
 // Orders dashboard — the order section moved out of /profile (per user
 // request). Session-scoped: GET/PATCH /api/customer?action=orders resolve the
@@ -87,6 +92,7 @@ export default function OrdersPage() {
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewDraft>>({});
   const [reviewStatus, setReviewStatus] = useState('');
+  const [deliveryLocations, setDeliveryLocations] = useState<DeliveryLocation[]>([]);
   const [editingOrderId, setEditingOrderId] = useState('');
   const [orderDrafts, setOrderDrafts] = useState<Record<string, Record<string, string>>>({});
   const [orderActionStatus, setOrderActionStatus] = useState('');
@@ -111,6 +117,21 @@ export default function OrdersPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- session-scoped fetch on login (SAUD parity)
     void loadOrdersAndReviews();
   }, [loadOrdersAndReviews]);
+
+  // District list for the address-edit dropdown (same DL source as checkout).
+  useEffect(() => {
+    let cancelled = false;
+    fetchDeliveryLocations()
+      .then((items) => {
+        if (!cancelled) setDeliveryLocations(items);
+      })
+      .catch(() => {
+        /* edit form falls back to keeping the saved district value */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const reviewsByProduct = useMemo(() => {
     const map: Record<string, ProductReview> = {};
@@ -213,7 +234,7 @@ export default function OrdersPage() {
     const draft = orderDrafts[order.id] ?? {};
     const required = ['fullName', 'phone', 'city', 'area', 'address'];
     if (required.some((field) => !String(draft[field] || '').trim())) {
-      setOrderActionStatus('Fill in name, phone, city, area, and address.');
+      setOrderActionStatus('Fill in name, phone, city, district, and address.');
       return;
     }
     setOrderActionStatus('Updating order details...');
@@ -343,8 +364,7 @@ export default function OrdersPage() {
                           ['fullName', 'Full name'],
                           ['phone', 'Phone'],
                           ['email', 'Email'],
-                          ['city', 'City'],
-                          ['area', 'Area'],
+                          ['city', 'City / municipality'],
                           ['landmark', 'Landmark'],
                         ].map(([field, label]) => (
                           <input
@@ -355,6 +375,27 @@ export default function OrdersPage() {
                             className={inputClass}
                           />
                         ))}
+                        <select
+                          aria-label="Delivery district"
+                          value={orderDrafts[order.id]?.area ?? ''}
+                          onChange={(event) => updateOrderDraft(order.id, 'area', event.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="">Select delivery district</option>
+                          {(orderDrafts[order.id]?.area ?? '') &&
+                            !deliveryLocations.some(
+                              (loc) => loc.location === (orderDrafts[order.id]?.area ?? ''),
+                            ) && (
+                              <option value={orderDrafts[order.id]?.area ?? ''}>
+                                {orderDrafts[order.id]?.area} (current)
+                              </option>
+                            )}
+                          {deliveryLocations.map((loc) => (
+                            <option key={loc.id} value={loc.location}>
+                              {districtOptionLabel(loc)}
+                            </option>
+                          ))}
+                        </select>
                         <textarea
                           value={orderDrafts[order.id]?.address ?? ''}
                           onChange={(event) => updateOrderDraft(order.id, 'address', event.target.value)}
