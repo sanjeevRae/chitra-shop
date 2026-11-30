@@ -65,14 +65,14 @@ export const SHIPPING_SERVICE_SCHEMA = {
 export function buildStoreJsonLd(): Record<string, unknown> {
   return {
     '@context': 'https://schema.org',
-    '@type': ['OnlineStore', 'ElectronicsStore'],
+    '@type': 'OnlineStore',
     '@id': `${SITE_URL}/#store`,
     name: STORE_NAME,
     url: SITE_URL,
     logo: `${SITE_URL}/images/logo/logo.png`,
     image: `${SITE_URL}/images/og-default.jpg`,
     description:
-      'Electronics and gadgets store in Kapan, Kathmandu — smart devices, audio, power banks, accessories and more, delivered across Nepal with Cash on Delivery.',
+      'Online electronics and gadgets store based in Kapan, Kathmandu — smart devices, audio, power banks, accessories and more, delivered across Nepal with Cash on Delivery.',
     telephone: STORE_PHONE_SCHEMA,
     priceRange: 'Rs.100 - Rs.500,000',
     currenciesAccepted: 'NPR',
