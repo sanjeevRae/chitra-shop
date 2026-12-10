@@ -15,7 +15,7 @@ export default function CartNotice() {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-5 right-5 z-[60] w-[calc(100%-2.5rem)] max-w-sm"
+      className="safe-bottom fixed bottom-5 right-5 z-[60] w-[calc(100%-2.5rem)] max-w-sm"
     >
       <div className="flex items-center gap-3 border border-gray-200 bg-white px-4 py-3 shadow-xl">
         {cartNotice.image ? (

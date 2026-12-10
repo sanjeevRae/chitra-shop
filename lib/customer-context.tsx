@@ -10,6 +10,8 @@ import {
   type ReactNode,
 } from 'react';
 
+import { clearPwaCaches } from './pwa';
+
 // Chitra customer auth context (ports SAUD's CustomerAuthContext to Supabase).
 // Session tokens are HttpOnly cookies (set by the server on login) and are sent
 // automatically via credentials: 'include' on every fetch. No tokens are stored
@@ -207,6 +209,10 @@ export function CustomerAuthProvider({ children }: { children: ReactNode }) {
         /* storage unavailable */
       }
       // Keep the local cart for the next login; nothing to merge on sign-out.
+      // Drop all service-worker caches so no browsing state from this
+      // session lingers on a shared device (the worker never caches
+      // personalized data; this is belt-and-braces).
+      void clearPwaCaches();
       window.dispatchEvent(new Event('chitra-auth'));
     }
   }, []);

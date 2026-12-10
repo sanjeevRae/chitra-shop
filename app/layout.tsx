@@ -1,10 +1,11 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { DM_Sans } from 'next/font/google';
 import './globals.css';
 import { StoreProvider } from '../lib/store';
 import { CustomerAuthProvider } from '../lib/customer-context';
 import SiteChrome from '../components/SiteChrome';
 import JsonLd from '../components/JsonLd';
+import PwaRegister from '../components/PwaRegister';
 import { buildStoreJsonLd, buildWebSiteJsonLd } from '../lib/seo';
 
 const dmSans = DM_Sans({ subsets: ['latin'], variable: '--font-dm-sans' });
@@ -17,8 +18,39 @@ const OG_IMAGE = `${SITE_URL}/images/og-default.jpg`;
 const SITE_DESCRIPTION =
   'Shop smart devices, audio, accessories and more at Chitra Tech. Fast delivery across Nepal with Cash on Delivery and secure online payment.';
 
+// PWA / mobile-app metadata. themeColor lives in the viewport export in
+// modern Next.js. viewportFit 'cover' lets the layout use the full screen
+// on notched phones; fixed UI pads itself with env(safe-area-inset-*).
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#8b5cf6',
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
+  // Web App Manifest (public/manifest.webmanifest) — makes the shop
+  // installable on Android/Chrome and packageable via PWABuilder/TWA.
+  manifest: '/manifest.webmanifest',
+  // iOS home-screen app behaviour (Safari → Share → Add to Home Screen).
+  appleWebApp: {
+    capable: true,
+    title: 'Chitra Shop',
+    statusBarStyle: 'default',
+  },
+  other: {
+    // Next emits the modern 'mobile-web-app-capable'; older iOS Safari
+    // versions still look for the legacy Apple-prefixed tag, so send both.
+    'apple-mobile-web-app-capable': 'yes',
+  },
+  icons: {
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   title: {
     default: 'Chitra Tech — Electronics & Accessories Store',
     template: '%s | Chitra Tech',
@@ -69,6 +101,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
       <body>
         <JsonLd data={buildStoreJsonLd()} />
         <JsonLd data={buildWebSiteJsonLd()} />
+        <PwaRegister />
         <StoreProvider>
           <CustomerAuthProvider>
             <div className="antialiased">
