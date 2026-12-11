@@ -3,7 +3,7 @@ import { randomInt, randomBytes } from 'node:crypto';
 import { getSupabaseAdmin } from '@/lib/supabase';
 import { sendEmail } from '@/lib/order-emails';
 import { validateOrigin } from '@/lib/csrf';
-import { authLimiter, otpLimiter, promoLimiter } from '@/lib/rate-limit';
+import { authLimiter, guestPromoLimiter, otpLimiter, promoLimiter } from '@/lib/rate-limit';
 import {
   PROMO_INVALID_MESSAGE,
   PROMO_TABLE,
@@ -717,8 +717,15 @@ function promoFailureResponse(evaluation: Extract<PromoEvaluation, { ok: false }
 async function promoValidate(request: Request) {
   const supabase = getSupabaseAdmin();
   const customerId = await getSessionCustomerId(supabase, getSessionToken(request));
-  if (!customerId) return jsonError('Please log in to apply a promo code.', 401);
-  const limit = promoLimiter.check(`promo:${customerId}`);
+  // Guest preview: anyone may CHECK a code against their cart (discount,
+  // minimum-order shortfall). Redeeming still requires login at checkout,
+  // where everything is re-evaluated and the one-use-per-account rule is
+  // enforced. Guests are rate-limited by IP instead of account.
+  const ip = (request.headers.get('x-forwarded-for') ?? '').split(',')[0].trim()
+    || request.headers.get('x-real-ip') || 'unknown';
+  const limit = customerId
+    ? promoLimiter.check(`promo:${customerId}`)
+    : guestPromoLimiter.check(`promo-guest:${ip}`);
   if (!limit.allowed) {
     return jsonError('Too many promo code attempts. Please wait a few minutes and try again.', 429);
   }
@@ -748,13 +755,14 @@ async function promoValidate(request: Request) {
     if (!product) continue;
     lines.push({ productId: pid, categoryName: String(product.category ?? ''), unitPrice: Number(product.price) || 0, qty });
   }
-  const outcome = await evaluateCodeForLines(supabase, customerId, payload.code, lines);
+  const outcome = await evaluateCodeForLines(supabase, customerId ?? '', payload.code, lines);
   if (!outcome.ok) return promoFailureResponse(outcome.evaluation);
   return NextResponse.json({
     ok: true,
     code: outcome.code,
     discount: outcome.evaluation.discount,
     eligibleSubtotal: outcome.evaluation.eligibleSubtotal,
+    preview: !customerId,
   });
 }
 

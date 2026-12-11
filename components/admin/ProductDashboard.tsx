@@ -1,135 +1,140 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import type { Product } from '@/data/products';
 import ProductPrice from '@/components/ProductPrice';
 
-type Props = {};
+// Server-paginated inventory table. The old version downloaded the whole
+// catalogue (~5,249 full products, 11 sequential requests) and rendered
+// every row, which made the tab slow and crash-prone; its localStorage
+// cache silently failed on quota. Now: one 50-row page per request,
+// server-side search, server-computed stats, and a small module-level
+// cache so switching tabs and back renders instantly (stale-while-
+// revalidate) instead of reloading from zero.
 
-const CACHE_KEY = 'chitra_admin_products_v1';
-const CACHE_MAX_AGE_MS = 5 * 60 * 1000;
-
-interface ProductCache {
-  items: Product[];
-  ts: number;
+interface TableProduct {
+  id: string;
+  name: string;
+  category: string;
+  brand: string;
+  sku: string;
+  price: number;
+  originalPrice?: number;
+  stock: number;
+  rating: number;
+  sizes: string[];
+  image: string;
+  enabled: boolean;
 }
 
-function getMemoryCache(): { items: Product[] | null; ts: number } {
-  if (typeof window !== 'undefined') {
-    if (!(window as any).__productCache) {
-      (window as any).__productCache = { items: null, ts: 0 };
-    }
-    return (window as any).__productCache;
-  }
-  return { items: null, ts: 0 };
+interface TableStats {
+  totalProducts: number;
+  totalStock: number;
+  inventoryValue: number;
+  lowStock: number;
+  cachedAt: string;
 }
 
-function loadCached(): Product[] | null {
-  const mem = getMemoryCache();
-  if (mem.items && Date.now() - mem.ts < CACHE_MAX_AGE_MS) {
-    return mem.items;
-  }
-
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const parsed: ProductCache = JSON.parse(raw);
-    if (parsed.items && Array.isArray(parsed.items)) {
-      const age = Date.now() - parsed.ts;
-      if (age < CACHE_MAX_AGE_MS) {
-        const mc = getMemoryCache();
-        mc.items = parsed.items;
-        mc.ts = parsed.ts;
-        return parsed.items;
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
+interface TableResponse {
+  products: TableProduct[];
+  total: number;
+  page: number;
+  perPage: number;
+  totalPages: number;
+  stats: TableStats;
 }
 
-function saveCached(items: Product[]) {
-  const mc = getMemoryCache();
-  mc.items = items;
-  mc.ts = Date.now();
+const PER_PAGE = 50;
+const CACHE_TTL_MS = 60_000;
+const cache = new Map<string, { data: TableResponse; ts: number }>();
 
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ items, ts: Date.now() }));
-  } catch (err) {
-    console.warn('Could not cache products to localStorage:', err);
-  }
+function cacheKey(page: number, q: string) {
+  return `${page}|${q.trim().toLowerCase()}`;
 }
 
-function clearCached() {
-  const mc = getMemoryCache();
-  mc.items = null;
-  mc.ts = 0;
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.removeItem(CACHE_KEY);
-  } catch {
-    // ignore
+function thumb(url: string): string {
+  // Cloudinary thumbnail transform so 50 rows don't pull full-size images.
+  if (url.includes('res.cloudinary.com') && url.includes('/upload/')) {
+    return url.replace('/upload/', '/upload/w_112,h_112,c_fill,q_auto,f_auto/');
   }
+  return url;
 }
 
 export default function ProductDashboard() {
-  const [items, setItems] = useState<Product[]>([]);
+  const [data, setData] = useState<TableResponse | null>(null);
+  const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [status, setStatus] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const requestId = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async (force = false) => {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQuery(query);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [query]);
 
-    if (!force) {
-      const cached = loadCached();
-      if (cached) {
-        setItems(cached);
-        setStatus('');
-        return;
-      }
+  const load = useCallback(async (targetPage: number, q: string, force = false) => {
+    const key = cacheKey(targetPage, q);
+    const cached = cache.get(key);
+    if (cached && !force) {
+      setData(cached.data);
+      setStatus('');
+      if (Date.now() - cached.ts < CACHE_TTL_MS) return;
+      // Stale: show instantly, revalidate in background below.
     }
-
-    setStatus('Loading products...');
-    const allItems: Product[] = [];
-    let page = 1;
-    for (let guard = 0; guard < 50; guard += 1) {
-      const response = await fetch(`/api/admin?action=products&page=${page}&perPage=500`, { credentials: 'include' });
-      const data = await response.json().catch(() => ({}));
+    const id = ++requestId.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setRefreshing(true);
+    if (!cached) setStatus('Loading products...');
+    try {
+      const params = new URLSearchParams({
+        action: 'products-table',
+        page: String(targetPage),
+        perPage: String(PER_PAGE),
+      });
+      if (q.trim()) params.set('q', q.trim());
+      const response = await fetch(`/api/admin?${params}`, {
+        credentials: 'include',
+        signal: controller.signal,
+      });
+      const json = await response.json().catch(() => ({}));
+      if (id !== requestId.current) return; // superseded by a newer request
       if (!response.ok) {
-        setStatus(data.error || 'Could not load products.');
+        setStatus(json.error || 'Could not load products.');
         return;
       }
-      const nextItems: Product[] = data.products ?? [];
-      allItems.push(...nextItems);
-      const total = typeof data.total === 'number' ? data.total : allItems.length;
-      const hasMore = data.hasMore === true || (nextItems.length > 0 && allItems.length < total);
-      if (!hasMore || nextItems.length === 0) break;
-      page += 1;
-      setStatus(`Loading products... ${allItems.length} loaded`);
+      const fresh = json as TableResponse;
+      cache.set(key, { data: fresh, ts: Date.now() });
+      if (cache.size > 20) {
+        const oldest = [...cache.entries()].sort((a, b) => a[1].ts - b[1].ts)[0];
+        if (oldest) cache.delete(oldest[0]);
+      }
+      setData(fresh);
+      setStatus('');
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      if (id === requestId.current && !cached) {
+        setStatus('Could not load products. Check your connection and refresh.');
+      }
+    } finally {
+      if (id === requestId.current) setRefreshing(false);
     }
-
-    if (allItems.length > 0) {
-      saveCached(allItems);
-    }
-
-    setItems(allItems);
-    setStatus('');
   }, []);
 
-  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => {
+    void load(page, debouncedQuery);
+  }, [load, page, debouncedQuery]);
 
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!term) return items;
-    return items.filter(product => [product.id, product.name, product.category, product.description, product.tag].filter(Boolean).join(' ').toLowerCase().includes(term));
-  }, [items, query]);
-
-  const totalStock = items.reduce((sum, product) => sum + Number(product.stock || 0), 0);
-  const inventoryValue = items.reduce((sum, product) => sum + Number(product.price || 0) * Number(product.stock || 0), 0);
-  const lowStock = items.filter(product => Number(product.stock || 0) <= 5).length;
+  const stats = data?.stats;
+  const products = data?.products ?? [];
+  const totalPages = data?.totalPages ?? 1;
 
   return (
     <section className="border border-[#e0dbd4] bg-white shadow-[0_18px_50px_rgba(0,0,0,0.06)]">
@@ -143,10 +148,10 @@ export default function ProductDashboard() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => { clearCached(); void load(true); }}
+              onClick={() => { cache.clear(); void load(page, debouncedQuery, true); }}
               className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111]"
             >
-              Refresh
+              {refreshing ? 'Refreshing...' : 'Refresh'}
             </button>
             <Link href="/admin" className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111]">Back to admin</Link>
             <Link href="/main-product" className="bg-[#111] px-4 py-2 text-sm font-semibold text-white">View shop</Link>
@@ -154,17 +159,19 @@ export default function ProductDashboard() {
         </div>
 
         <div className="mt-6 grid gap-3 md:grid-cols-4">
-          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{items.length}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Products</p></div>
-          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{totalStock}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Total stock</p></div>
-          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">Rs. {inventoryValue.toFixed(2)}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Inventory value</p></div>
-          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{lowStock}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Low stock</p></div>
+          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{stats ? stats.totalProducts : '…'}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Products</p></div>
+          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{stats ? stats.totalStock : '…'}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Total stock</p></div>
+          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{stats ? `Rs. ${stats.inventoryValue.toFixed(2)}` : '…'}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Inventory value</p></div>
+          <div className="border border-[#eee8e1] bg-[#faf8f5] p-4"><p className="text-2xl font-semibold">{stats ? stats.lowStock : '…'}</p><p className="text-xs uppercase tracking-[0.14em] text-[#777]">Low stock</p></div>
         </div>
       </div>
 
       <div className="p-5 md:p-7">
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search products by title, ID, category..." className="h-11 w-full border border-[#ded8d0] bg-[#fbfaf8] px-4 text-sm outline-none focus:border-[#111] sm:max-w-md" />
-          <p className="text-sm text-[#666]">{status || `${filtered.length} shown`}</p>
+          <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by name, ID, SKU, brand, category..." className="h-11 w-full border border-[#ded8d0] bg-[#fbfaf8] px-4 text-sm outline-none focus:border-[#111] sm:max-w-md" />
+          <p className="text-sm text-[#666]">
+            {status || (data ? `${data.total} products · page ${data.page} of ${totalPages}${refreshing ? ' · updating...' : ''}` : '')}
+          </p>
         </div>
 
         <div className="overflow-x-auto border border-[#eee8e1]">
@@ -183,13 +190,13 @@ export default function ProductDashboard() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map(product => {
+              {products.map(product => {
                 const stock = Number(product.stock || 0);
                 return (
                   <tr key={product.id} className="border-b border-[#eee8e1] last:border-b-0 hover:bg-[#faf8f5]">
                     <td className="px-4 py-3">
                       {product.image ? (
-                        <img src={product.image} alt="" className="h-14 w-14 bg-[#eee9e2] object-cover" />
+                        <img src={thumb(product.image)} alt="" width={56} height={56} loading="lazy" className="h-14 w-14 bg-[#eee9e2] object-cover" />
                       ) : (
                         <span className="flex h-14 w-14 items-center justify-center bg-[#eee9e2] text-[10px] font-semibold uppercase tracking-[0.08em] text-[#777]">No image</span>
                       )}
@@ -201,15 +208,35 @@ export default function ProductDashboard() {
                     <td className="px-4 py-3">{Number(product.rating || 0).toFixed(1)}</td>
                     <td className="px-4 py-3">{product.sizes?.join(', ') || '-'}</td>
                     <td className="px-4 py-3"><span className={`px-2 py-1 text-xs font-semibold ${stock > 5 ? 'bg-[#dcfce7] text-[#166534]' : stock > 0 ? 'bg-[#fef3c7] text-[#92400e]' : 'bg-[#fee2e2] text-[#991b1b]'}`}>{stock > 5 ? 'Active' : stock > 0 ? 'Low stock' : 'Out'}</span></td>
-                    <td className="px-4 py-3"><Link href={product.linkHref || `/product/${product.id}`} className="font-semibold underline underline-offset-4">Open</Link></td>
+                    <td className="px-4 py-3"><Link href={`/product/${product.id}`} className="font-semibold underline underline-offset-4">Open</Link></td>
                   </tr>
                 );
               })}
-              {filtered.length === 0 && (
-                <tr><td colSpan={9} className="px-4 py-12 text-center text-[#777]">No products found.</td></tr>
+              {products.length === 0 && (
+                <tr><td colSpan={9} className="px-4 py-12 text-center text-[#777]">{status || 'No products found.'}</td></tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        <div className="mt-4 flex items-center justify-between">
+          <button
+            type="button"
+            disabled={page <= 1 || refreshing}
+            onClick={() => setPage(p => Math.max(1, p - 1))}
+            className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111] disabled:opacity-40"
+          >
+            Previous
+          </button>
+          <p className="text-sm text-[#666]">Page {page} of {totalPages}</p>
+          <button
+            type="button"
+            disabled={page >= totalPages || refreshing}
+            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+            className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111] disabled:opacity-40"
+          >
+            Next
+          </button>
         </div>
       </div>
     </section>

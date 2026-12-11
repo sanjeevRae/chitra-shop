@@ -57,3 +57,8 @@ export const apiLimiter = new RateLimiter(30, 10 * 1000);
 // promoLimiter: 10 promo-code validation attempts per 10 minutes per
 // customer — blunts code-guessing while leaving honest shoppers room.
 export const promoLimiter = new RateLimiter(10, 10 * 60 * 1000);
+
+// guestPromoLimiter: 30 guest promo-preview attempts per 10 minutes per IP.
+// Higher than the per-customer limit because Nepali mobile carriers put
+// many shoppers behind shared NAT IPs; still blunts code-guessing.
+export const guestPromoLimiter = new RateLimiter(30, 10 * 60 * 1000);

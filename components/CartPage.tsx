@@ -78,7 +78,7 @@ export default function CartPage() {
   // Server-validated promo: the discount figure comes from
   // /api/customer?action=promo-validate, never from client-side math,
   // and the server re-validates the code again at order placement.
-  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discount: number } | null>(null);
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discount: number; preview?: boolean } | null>(null);
   const [promoMessage, setPromoMessage] = useState('');
   const [promoBusy, setPromoBusy] = useState(false);
   const [selectedDelivery, setSelectedDelivery] = useState(deliveryOptions[0].id);
@@ -183,11 +183,7 @@ export default function CartPage() {
   const applyPromo = async () => {
     const code = voucherCode.trim();
     if (!code || promoBusy) return;
-    if (!user) {
-      openLogin();
-      setPromoMessage('Log in or create an account to apply a promo code.');
-      return;
-    }
+    // Guests may preview a code; login is required at checkout to redeem.
     const items = cart.flatMap((line) => {
       const product = resolveProduct(line.id);
       if (!product) return [];
@@ -212,14 +208,22 @@ export default function CartPage() {
         setPromoMessage(data.error || "This promo code can't be applied to your order.");
         return;
       }
-      setAppliedPromo({ code: String(data.code ?? code.toUpperCase()), discount: Number(data.discount) || 0 });
-      setPromoMessage(`Promo applied — you save ${money(Number(data.discount) || 0)}.`);
+      const preview = data.preview === true;
+      setAppliedPromo({ code: String(data.code ?? code.toUpperCase()), discount: Number(data.discount) || 0, preview });
+      setPromoMessage(preview
+        ? `Promo preview — you save ${money(Number(data.discount) || 0)}. Log in at checkout to use it; final eligibility is checked after login.`
+        : `Promo applied — you save ${money(Number(data.discount) || 0)}.`);
     } catch {
       setPromoMessage('Could not check the promo code. Please try again.');
     } finally {
       setPromoBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (user && appliedPromo?.preview) void applyPromo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- revalidate preview on login only
+  }, [user]);
 
   const removePromo = () => {
     setAppliedPromo(null);

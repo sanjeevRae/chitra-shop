@@ -55,6 +55,69 @@ type OrderRow = {
   updated_at: string | null;
 };
 
+
+// Products-table stats cache: aggregates over the whole catalogue,
+// computed from narrow price/stock columns in parallel range pages and
+// cached 60s in server memory (informational, not authoritative).
+type ProductTableStats = {
+  totalProducts: number;
+  totalStock: number;
+  inventoryValue: number;
+  lowStock: number;
+  cachedAt: string;
+};
+let productStatsCache: { stats: ProductTableStats; ts: number } | null = null;
+let productStatsInFlight: Promise<ProductTableStats> | null = null;
+
+async function getProductTableStats(supabase: SupabaseClient): Promise<ProductTableStats> {
+  if (productStatsCache && Date.now() - productStatsCache.ts < 60_000) {
+    return productStatsCache.stats;
+  }
+  if (productStatsInFlight) return productStatsInFlight;
+  productStatsInFlight = (async () => {
+    const pageSize = 1000;
+    const { count } = await supabase
+      .from(PRODUCT_TABLE)
+      .select('product_id', { count: 'exact', head: true });
+    const total = count ?? 0;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    const results = await Promise.all(
+      Array.from({ length: pages }, (_, i) =>
+        supabase
+          .from(PRODUCT_TABLE)
+          .select('price,stock')
+          .order('product_id', { ascending: true })
+          .range(i * pageSize, i * pageSize + pageSize - 1),
+      ),
+    );
+    let totalStock = 0;
+    let inventoryValue = 0;
+    let lowStock = 0;
+    for (const { data } of results) {
+      for (const row of (data ?? []) as Array<{ price: number | null; stock: number | null }>) {
+        const stock = Number(row.stock || 0);
+        totalStock += stock;
+        inventoryValue += Number(row.price || 0) * stock;
+        if (stock <= 5) lowStock += 1;
+      }
+    }
+    const stats: ProductTableStats = {
+      totalProducts: total,
+      totalStock,
+      inventoryValue,
+      lowStock,
+      cachedAt: new Date().toISOString(),
+    };
+    productStatsCache = { stats, ts: Date.now() };
+    return stats;
+  })();
+  try {
+    return await productStatsInFlight;
+  } finally {
+    productStatsInFlight = null;
+  }
+}
+
 function getToken(request: Request): string | null {
   // Login cookie (HttpOnly, Path=/) first — powers the /admin page gate.
   const rawCookie = request.headers.get('cookie') ?? '';
@@ -288,6 +351,79 @@ export async function GET(request: Request) {
         perPage,
         hasMore: from + (data as ProductRow[]).length < total,
       });
+    }
+
+    if (action === 'products-table') {
+      // Server-paginated inventory table: 50 narrow rows per page +
+      // server-side search + cached catalogue stats. Replaces the old
+      // client-side full-catalogue download (11 sequential requests,
+      // ~5,249 DOM rows) that made the tab slow and crash-prone.
+      const rawPage = Number(searchParams.get('page') ?? 1);
+      const rawPerPage = Number(searchParams.get('perPage') ?? 50);
+      const page = Number.isFinite(rawPage) ? Math.max(Math.floor(rawPage), 1) : 1;
+      const perPage = Number.isFinite(rawPerPage) ? Math.min(Math.max(Math.floor(rawPerPage), 1), 100) : 50;
+      const q = (searchParams.get('q') ?? '').trim().slice(0, 100);
+      const from = (page - 1) * perPage;
+      const to = from + perPage - 1;
+      let query = supabase
+        .from(PRODUCT_TABLE)
+        .select(
+          'product_id,name,category,brand,sku,price,original_price,stock,rating,size,main_image_url,enabled',
+          { count: 'exact' },
+        )
+        .order('name', { ascending: true })
+        .order('product_id', { ascending: true })
+        .range(from, to);
+      if (q) {
+        // Escape PostgREST or() delimiters and ILIKE wildcards.
+        const safe = q.replace(/[%_\\]/g, '\\$&').replace(/[,()]/g, ' ');
+        const like = `%${safe}%`;
+        query = query.or(
+          [
+            `name.ilike.${like}`,
+            `product_id.ilike.${like}`,
+            `category.ilike.${like}`,
+            `brand.ilike.${like}`,
+            `sku.ilike.${like}`,
+            `tag.ilike.${like}`,
+            `description.ilike.${like}`,
+          ].join(','),
+        );
+      }
+      const [{ data, error, count }, stats] = await Promise.all([
+        query,
+        getProductTableStats(supabase),
+      ]);
+      // PostgREST returns 416 for a range past the last row — that is an
+      // empty page, not a server error.
+      if (error && !/range/i.test(error.message)) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      const total = typeof count === 'number' ? count : (q ? (data ?? []).length : stats.totalProducts);
+      return NextResponse.json(
+        {
+          products: (data ?? []).map((row: Record<string, unknown>) => ({
+            id: String(row.product_id ?? ''),
+            name: String(row.name ?? ''),
+            category: String(row.category ?? ''),
+            brand: String(row.brand ?? ''),
+            sku: String(row.sku ?? ''),
+            price: Number(row.price || 0),
+            originalPrice: row.original_price == null ? undefined : Number(row.original_price),
+            stock: Number(row.stock || 0),
+            rating: Number(row.rating || 0),
+            sizes: typeof row.size === 'string' && row.size ? row.size.split(',').map((s) => s.trim()).filter(Boolean) : [],
+            image: typeof row.main_image_url === 'string' ? row.main_image_url : '',
+            enabled: row.enabled !== false,
+          })),
+          total,
+          page,
+          perPage,
+          totalPages: Math.max(1, Math.ceil(total / perPage)),
+          stats,
+        },
+        { headers: { 'cache-control': 'private, no-store' } },
+      );
     }
 
     if (action === 'promo-codes') {
