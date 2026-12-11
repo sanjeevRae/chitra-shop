@@ -46,28 +46,12 @@ function mapSuggestionRow(row: Record<string, unknown>): SearchSuggestion | null
   };
 }
 
-export async function fetchQueryEmbedding(term: string): Promise<number[] | null> {
-  const query = term.trim().slice(0, 200);
-  if (query.length < MIN_SEARCH_LENGTH) return null;
-  try {
-    const res = await fetch('/api/shop/embed', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ q: query }),
-    });
-    const data = await res.json().catch(() => ({}));
-    const vector = (data as { embedding?: unknown }).embedding;
-    if (!Array.isArray(vector) || vector.length !== 384) return null;
-    return vector as number[];
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Hybrid path: keyword + concept expansion always run server-side; when a
- * query embedding is available it is passed to search_products_ranked for the
- * semantic tail. Exact-name matches dominate by SQL ranking tiers.
+ * Suggestions path: keyword + brand/category intent ranking server-side.
+ * Deliberately NO embedding call here — the semantic tail is the lowest
+ * ranking tier and rarely reaches the top-10 suggestions, while the
+ * embedding round-trip added ~0.7s before results could show. The full
+ * search results page keeps embedding + query expansion.
  * Returns cached rows for repeat terms. Resolves null when the term is too
  * short or the backend is unreachable (caller hides the dropdown).
  */
@@ -79,12 +63,7 @@ export async function fetchSearchSuggestions(term: string): Promise<SearchSugges
   if (cached) return cached;
   const supabase = getBrowserClient();
   if (!supabase) return null;
-  // Best effort: query embedding adds the semantic tail; keyword + concepts
-  // always run even when the model is unavailable (null embedding).
-  const embedding = await fetchQueryEmbedding(query);
-  const { data, error } = embedding
-    ? await supabase.rpc('search_products_ranked', { search_query: query, result_limit: SUGGESTION_LIMIT, query_embedding: embedding })
-    : await supabase.rpc('search_products', { search_query: query });
+  const { data, error } = await supabase.rpc('search_products', { search_query: query });
   if (error || !Array.isArray(data)) return null;
   const suggestions = (data as Record<string, unknown>[])
     .map(mapSuggestionRow)
