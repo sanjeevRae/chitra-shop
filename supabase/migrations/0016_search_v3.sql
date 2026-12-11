@@ -41,6 +41,16 @@
 -- they appear in many complete products (touch-screen air fryers, watch
 -- displays). 'internal' IS in it — 121 of 125 uses are internal keyboards.
 
+-- Synonym gaps found in the 2026-12-11 audit ('fridge' returned nothing).
+insert into public.search_synonyms (term, alias, strength) values
+  ('fridge', 'refrigerator', 1),
+  ('refrigerator', 'fridge', 1),
+  ('ac', 'air conditioner', 1),
+  ('air conditioner', 'ac', 2),
+  ('ipad', 'tablet', 1),
+  ('tablet', 'ipad', 2)
+on conflict (term, alias) do nothing;
+
 create or replace function public.search_products_ranked(
   search_query text,
   result_limit int default 10,
@@ -92,7 +102,8 @@ with qv as (
                    'spare','replacement','internal','dock','hub','cooling',
                    'mount','strap','pouch','shell','bumper','tempered',
                    'digitizer','hinge','palmrest','eartip','enclosure',
-                   'ssd','hdd','ram','motherboard','heatsink','mousepad'
+                   'ssd','hdd','ram','motherboard','heatsink','mousepad',
+                   'tool','kit','card','cartridge','panel','clamp'
                  ])
          ) as query_has_accessory
 ),
@@ -368,7 +379,8 @@ reranked as (
                 'spare','replacement','internal','dock','hub','cooling',
                 'mount','strap','pouch','shell','bumper','tempered',
                 'digitizer','hinge','palmrest','eartip','enclosure',
-                'ssd','hdd','ram','motherboard','heatsink','mousepad'
+                'ssd','hdd','ram','motherboard','heatsink','mousepad',
+                   'tool','kit','card','cartridge','panel','clamp'
               ])
       ) as accessory_type,
       -- Accessory/parts naming: a parts word appears as a whole token
@@ -382,27 +394,17 @@ reranked as (
                 'spare','replacement','internal','dock','hub','cooling',
                 'mount','strap','pouch','shell','bumper','tempered',
                 'digitizer','hinge','palmrest','eartip','enclosure',
-                   'ssd','hdd','ram','motherboard','heatsink','mousepad'
+                   'ssd','hdd','ram','motherboard','heatsink','mousepad',
+                   'tool','kit','card','cartridge','panel','clamp'
               ])
           and not (public.search_singular(nt) in (select unnest(qtokens) from qv))
       ) as accessory_named,
-      -- "for <something>" / "compatible" naming = made FOR another
-      -- product. Only counts when the query itself names no parts word.
-      (
-        (coalesce(p.name_norm, '') ~ '\mfor\M'
-         or coalesce(p.name_norm, '') ~ '\mcompatible\M')
-        and not exists (
-          select 1 from unnest((select qtokens from qv)) qt
-          where qt = any (array[
-                  'keyboard','battery','cover','case','charger','adapter',
-                  'cable','stand','holder','bag','sleeve','protector','skin',
-                  'spare','replacement','internal','dock','hub','cooling',
-                  'mount','strap','pouch','shell','bumper','tempered',
-                  'digitizer','hinge','palmrest','eartip','enclosure',
-                   'ssd','hdd','ram','motherboard','heatsink','mousepad'
-                ])
-        )
-      ) as compat_named
+      -- "for <device>" / "compatible" naming = made FOR another product;
+      -- ranks below the standalone product even when the query asks for
+      -- that accessory type ("keyboard" -> standalone keyboards above
+      -- "Laptop Keyboard for Dell ...").
+      (coalesce(p.name_norm, '') ~ '\mfor\M'
+       or coalesce(p.name_norm, '') ~ '\mcompatible\M') as compat_named
   ) acc
 ),
 ordered as (
