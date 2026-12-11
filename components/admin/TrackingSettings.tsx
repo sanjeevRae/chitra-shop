@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { initMetaPixel } from '@/lib/meta-pixel';
+import { adminCacheGet, adminCacheSet } from '@/lib/admin-cache';
 
 // Meta Ads / Tracking Settings — all calls use credentials: 'include' so the
 // HttpOnly session cookie is sent automatically. No token is stored client-side.
@@ -13,9 +14,18 @@ export default function TrackingSettings() {
   const [testing, setTesting] = useState(false);
   const [savedAt, setSavedAt] = useState('');
 
-  const load = useCallback(async () => {
-    setBusy(true);
-    setStatus('Loading current tracking settings...');
+  const load = useCallback(async (force = false) => {
+    const cached = adminCacheGet<{ pixelId: string; enabled: boolean; savedAt: string }>('tracking');
+    if (cached && !force) {
+      setPixelId(cached.data.pixelId);
+      setEnabled(cached.data.enabled);
+      setSavedAt(cached.data.savedAt);
+      setStatus('');
+      if (cached.fresh) return;
+    } else {
+      setBusy(true);
+      setStatus('Loading current tracking settings...');
+    }
     try {
       const res = await fetch('/api/admin?action=tracking', { credentials: 'include' });
       const data = (await res.json().catch(() => ({}))) as {
@@ -28,9 +38,15 @@ export default function TrackingSettings() {
         setStatus(String(data.error ?? 'Could not load tracking settings.'));
         return;
       }
-      setPixelId(String(data.pixelId ?? ''));
-      setEnabled(data.enabled === true);
-      setSavedAt(typeof data.updatedAt === 'string' ? data.updatedAt : '');
+      const next = {
+        pixelId: String(data.pixelId ?? ''),
+        enabled: data.enabled === true,
+        savedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+      };
+      adminCacheSet('tracking', next);
+      setPixelId(next.pixelId);
+      setEnabled(next.enabled);
+      setSavedAt(next.savedAt);
       setStatus('');
     } catch {
       setStatus('Could not load tracking settings. Check your connection and retry.');
@@ -75,7 +91,7 @@ export default function TrackingSettings() {
         return;
       }
       setStatus('Saved. The storefront picks up the new Pixel ID on the next page load.');
-      await load();
+      await load(true);
     } catch {
       setStatus('Save failed. Check your connection and retry.');
     } finally {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import MediaPicker from '@/components/admin/MediaPicker';
 import RichTextEditor from '@/components/admin/RichTextEditor';
+import { adminCacheGet, adminCacheSet } from '@/lib/admin-cache';
 
 type CatalogProduct = { id: string; name: string; image: string; price?: number };
 
@@ -248,14 +249,28 @@ export default function CmsAdmin({ initialSection }: { initialSection?: string }
   // searches the live catalog on demand (ProductSearchPicker) and hydrates
   // the selected product below, so the admin never downloads the catalog.
 
-  const load = useCallback(async () => {
-    setStatus('Loading current content...');
+  const load = useCallback(async (force = false) => {
+    const cacheKey = `cms:${config.path}`;
+    const cached = adminCacheGet<Item[]>(cacheKey);
+    if (cached && !force) {
+      setItems(cached.data);
+      if (config.key === 'notice' && cached.data.length === 0) setForm(defaultNoticeItem());
+      setStatus('');
+      if (cached.fresh) return;
+    } else {
+      setStatus('Loading current content...');
+    }
     const res = await fetch(`/api/admin?action=cms&path=${encodeURIComponent(config.path)}`, { credentials: 'include' });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (!cached) setStatus(data.error || 'Could not load content.');
+      return;
+    }
     const nextItems = data.items ?? [];
+    adminCacheSet(cacheKey, nextItems);
     setItems(nextItems);
     if (config.key === 'notice' && nextItems.length === 0) setForm(defaultNoticeItem());
-    setStatus(res.ok ? '' : data.error || 'Could not load content.');
+    setStatus('');
   }, [config.key, config.path]);
 
   // eslint-disable-next-line react-hooks/set-state-in-effect -- copied: resets draft when CMS section changes, then reloads
@@ -268,7 +283,7 @@ export default function CmsAdmin({ initialSection }: { initialSection?: string }
     const res = await fetch('/api/admin?action=cms', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: config.path, id, data: form }), credentials: 'include' });
     const data = await res.json().catch(() => ({}));
     setStatus(res.ok ? (data.warning ? `Saved. Note: ${data.warning}` : 'Saved. Preview and storefront will update from Supabase.') : data.error || 'Save failed.');
-    if (res.ok) await load();
+    if (res.ok) await load(true);
   };
 
   const remove = async (id: string) => {
@@ -277,7 +292,7 @@ export default function CmsAdmin({ initialSection }: { initialSection?: string }
     const res = await fetch(`/api/admin?action=cms&path=${encodeURIComponent(config.path)}&id=${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include' });
     const data = await res.json().catch(() => ({}));
     setStatus(res.ok ? 'Deleted.' : data.error || 'Delete failed.');
-    if (res.ok) await load();
+    if (res.ok) await load(true);
   };
 
   const previewImage = imageValue(form);

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { adminCacheGet, adminCacheSet } from '@/lib/admin-cache';
 
 type Promo = {
   id: number | string;
@@ -79,7 +80,14 @@ export default function PromoAdmin() {
   const [pendingDelete, setPendingDelete] = useState<Promo | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
+    const cached = adminCacheGet<{ promos: Promo[]; categories: Category[] }>('promos');
+    if (cached && !force) {
+      setPromos(cached.data.promos);
+      setCategories(cached.data.categories);
+      setStatus('');
+      if (cached.fresh) return;
+    }
     const [promoRes, catRes] = await Promise.all([
       fetch('/api/admin?action=promo-codes', { credentials: 'include' }),
       fetch('/api/admin?action=cms&path=categories', { credentials: 'include' }),
@@ -89,11 +97,15 @@ export default function PromoAdmin() {
       setStatus(promoData.error || 'Could not load promo codes.');
       return;
     }
-    setPromos(Array.isArray(promoData.promos) ? promoData.promos : []);
+    const nextPromos: Promo[] = Array.isArray(promoData.promos) ? promoData.promos : [];
+    setPromos(nextPromos);
     const catData = await catRes.json().catch(() => ({}));
+    let nextCategories: Category[] = cached?.data.categories ?? [];
     if (catRes.ok && Array.isArray(catData.items)) {
-      setCategories(catData.items.map((c: Category) => ({ id: String(c.id), name: String(c.name) })));
+      nextCategories = catData.items.map((c: Category) => ({ id: String(c.id), name: String(c.name) }));
+      setCategories(nextCategories);
     }
+    adminCacheSet('promos', { promos: nextPromos, categories: nextCategories });
     setStatus('');
   }, []);
 
@@ -160,7 +172,7 @@ export default function PromoAdmin() {
       setMaxUses('');
       setExpire('');
       setQuery('');
-      await load();
+      await load(true);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not create the promo code.');
     } finally {
@@ -182,7 +194,7 @@ export default function PromoAdmin() {
       }
       setStatus(`Promo code ${promo.code} deleted.`);
       setPendingDelete(null);
-      await load();
+      await load(true);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Could not delete the promo code.');
     } finally {

@@ -464,9 +464,22 @@ export async function GET(request: Request) {
     }
 
     if (action === 'orders') {
-      const { data, error } = await supabase.from('orders').select('*').order('created_at', { ascending: false });
+      // Latest 500 orders + exact total. Overview metrics are computed
+      // from these rows; the UI warns when total exceeds the cap so
+      // numbers never silently truncate (PostgREST caps at 1,000).
+      // Before order volume nears 500, move metrics to a server
+      // aggregate; the cap + banner keep them honest until then.
+      const { data, error, count } = await supabase
+        .from('orders')
+        .select('*', { count: 'exact' })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(500);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      return NextResponse.json({ orders: (data as OrderRow[]).map(orderToAdmin) });
+      return NextResponse.json(
+        { orders: (data as OrderRow[]).map(orderToAdmin), total: count ?? (data ?? []).length },
+        { headers: { 'cache-control': 'private, no-store' } },
+      );
     }
 
     if (action === 'tracking') {

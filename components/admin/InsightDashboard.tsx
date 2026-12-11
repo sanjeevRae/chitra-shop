@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { adminCacheGet, adminCacheSet } from '@/lib/admin-cache';
 import { ArrowUpRight, Boxes, CalendarDays, CheckCircle2, Clock3, Printer, ReceiptText, RefreshCcw, Search, ShoppingBag, Truck, Users, XCircle } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
@@ -258,17 +259,33 @@ function printOrder(order: Order) {
 
 export default function InsightDashboard() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [totalOrders, setTotalOrders] = useState(0);
   const [query, setQuery] = useState('');
   const [range, setRange] = useState<RangeKey>('today');
   const [status, setStatus] = useState('Loading orders...');
   const [updatingId, setUpdatingId] = useState('');
 
   const load = useCallback(async () => {
-    setStatus('Loading orders...');
+    const cached = adminCacheGet<{ orders: Order[]; total: number }>('orders');
+    if (cached) {
+      setOrders(cached.data.orders);
+      setTotalOrders(cached.data.total);
+      setStatus('');
+      if (cached.fresh) return;
+    } else {
+      setStatus('Loading orders...');
+    }
     const response = await fetch('/api/admin?action=orders', { credentials: 'include' });
     const data = await response.json().catch(() => ({}));
-    setOrders(data.orders ?? []);
-    setStatus(response.ok ? '' : data.error || 'Could not load orders.');
+    if (response.ok) {
+      const next = { orders: (data.orders ?? []) as Order[], total: Number(data.total ?? (data.orders ?? []).length) };
+      adminCacheSet('orders', next);
+      setOrders(next.orders);
+      setTotalOrders(next.total);
+      setStatus('');
+    } else if (!cached) {
+      setStatus(data.error || 'Could not load orders.');
+    }
   }, []);
 
   // eslint-disable-next-line react-hooks/set-state-in-effect -- copied: initial data fetch on mount
@@ -326,7 +343,11 @@ export default function InsightDashboard() {
       setUpdatingId('');
       return;
     }
-    setOrders(current => current.map(item => item.id === order.id ? data.order : item));
+    setOrders(current => {
+      const next = current.map(item => item.id === order.id ? data.order : item);
+      adminCacheSet('orders', { orders: next, total: totalOrders });
+      return next;
+    });
     setStatus('Order status updated.');
     setUpdatingId('');
   };
@@ -450,6 +471,11 @@ export default function InsightDashboard() {
             </label>
           </div>
           <p className="mt-3 text-sm text-[#666]">{status || `${filteredOrders.length} orders shown for ${rangeOptions.find(item => item.key === range)?.label.toLowerCase()}`}</p>
+          {totalOrders > orders.length && (
+            <p className="mt-2 border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Showing the {orders.length} most recent orders of {totalOrders} total. Metrics cover these {orders.length} orders.
+            </p>
+          )}
 
           <div className="mt-5 overflow-x-auto border border-[#eee8e1]">
             <table className="w-full min-w-[1160px] border-collapse text-left text-sm">

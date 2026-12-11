@@ -35,23 +35,28 @@ export async function verifyAdminSessionToken(
 ): Promise<string | null> {
   const parts = token ? splitAdminSessionToken(token) : null;
   if (!parts) return null;
-  const { data, error } = await supabase
-    .from('admin_sessions')
-    .select('id,customer_id,secret_hash,expires_at')
-    .eq('id', token)
-    .eq('customer_id', parts.adminId)
-    .maybeSingle();
-  if (error || !data) return null;
-  const session = data as { customer_id: string; secret_hash: string; expires_at: string | null };
+  // Session lookup and role check run in parallel (the token carries the
+  // admin id) — one network round trip instead of two sequential ones on
+  // every admin API call. All checks remain mandatory and fail closed
+  // with the same null result, so nothing about which check failed leaks.
+  const [sessionRes, adminRes] = await Promise.all([
+    supabase
+      .from('admin_sessions')
+      .select('id,customer_id,secret_hash,expires_at')
+      .eq('id', token)
+      .eq('customer_id', parts.adminId)
+      .maybeSingle(),
+    supabase
+      .from('customers')
+      .select('id')
+      .eq('id', parts.adminId)
+      .eq('role', 'admin')
+      .maybeSingle(),
+  ]);
+  if (sessionRes.error || !sessionRes.data || !adminRes.data) return null;
+  const session = sessionRes.data as { customer_id: string; secret_hash: string; expires_at: string | null };
   if (session.expires_at && new Date(session.expires_at).getTime() < Date.now()) return null;
   if (!safeEqualHex(sha256Hex(parts.secret), session.secret_hash)) return null;
-  const { data: admin } = await supabase
-    .from('customers')
-    .select('id')
-    .eq('id', session.customer_id)
-    .eq('role', 'admin')
-    .maybeSingle();
-  if (!admin) return null;
   return session.customer_id;
 }
 
