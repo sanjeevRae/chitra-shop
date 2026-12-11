@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { Product } from '@/data/products';
 import MediaPicker from './MediaPicker';
@@ -39,8 +39,6 @@ const EMPTY_PRODUCT: Product = {
   cloudinaryAccount: 'products_1',
 };
 
-const CACHE_KEY = 'chitra_admin_products_v1';
-const CACHE_MAX_AGE_MS = 5 * 60 * 1000;
 
 // ---- Bulk CSV import -------------------------------------------------------
 type ImportMode = 'create' | 'update' | 'upsert';
@@ -89,88 +87,51 @@ function downloadTextFile(filename: string, text: string, type = 'text/csv') {
 }
 
 
-// Module-level cache persists across component remounts (in-memory, same page session)
-// Also attach to window to survive module re-evaluation in dev mode
-function getMemoryCache(): { items: Product[] | null; ts: number } {
-  if (typeof window !== 'undefined') {
-    if (!(window as any).__productCache) {
-      (window as any).__productCache = { items: null, ts: 0 };
-    }
-    return (window as any).__productCache;
-  }
-  // SSR fallback
-  return { items: null, ts: 0 };
+// Server-paginated list (50/page) with a small module-level cache so
+// switching admin tabs and back renders instantly (stale-while-
+// revalidate). The old version downloaded the whole catalogue
+// (~5,249 products, 53 sequential requests) and rendered every row.
+interface ListProduct {
+  id: string;
+  name: string;
+  category: string;
+  sku: string;
+  price: number;
+  stock: number;
+  image: string;
+  cloudinaryAccount: string;
 }
-
-interface ProductCache {
-  items: Product[];
-  ts: number;
+interface ListResponse {
+  products: ListProduct[];
+  total: number;
+  page: number;
+  totalPages: number;
 }
+const PER_PAGE = 50;
+const CACHE_TTL_MS = 60_000;
+const listCache = new Map<string, { data: ListResponse; ts: number }>();
+const listCacheKey = (page: number, q: string) => `${page}|${q.trim().toLowerCase()}`;
 
 function money(value?: number) {
   return `Rs. ${Number(value || 0).toFixed(2)}`;
 }
 
-function loadCached(): Product[] | null {
-  // Check in-memory cache first (fastest)
-  const mem = getMemoryCache();
-  if (mem.items && Date.now() - mem.ts < CACHE_MAX_AGE_MS) {
-    return mem.items;
+function thumb(url: string): string {
+  if (url.includes('res.cloudinary.com') && url.includes('/upload/')) {
+    return url.replace('/upload/', '/upload/w_96,h_96,c_fill,q_auto,f_auto/');
   }
-
-  // Fall back to localStorage
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    if (!raw) return null;
-    const parsed: ProductCache = JSON.parse(raw);
-    if (parsed.items && Array.isArray(parsed.items)) {
-      const age = Date.now() - parsed.ts;
-      if (age < CACHE_MAX_AGE_MS) {
-        // Populate in-memory cache
-        const mc = getMemoryCache();
-        mc.items = parsed.items;
-        mc.ts = parsed.ts;
-        return parsed.items;
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function saveCached(items: Product[]) {
-  // Save to in-memory cache (always works)
-  const mc = getMemoryCache();
-  mc.items = items;
-  mc.ts = Date.now();
-
-  // Also try localStorage (may fail if quota exceeded)
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ items, ts: Date.now() }));
-  } catch (err) {
-    console.warn('Could not cache products to localStorage:', err);
-  }
-}
-
-function clearCached() {
-  const mc = getMemoryCache();
-  mc.items = null;
-  mc.ts = 0;
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.removeItem(CACHE_KEY);
-  } catch {
-    // ignore
-  }
+  return url;
 }
 
 export default function ProductAdmin() {
   const [tab, setTab] = useState<Tab>('list');
-  const [items, setItems] = useState<Product[]>([]);
+  const [listData, setListData] = useState<ListResponse | null>(null);
+  const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const requestId = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
@@ -183,63 +144,73 @@ export default function ProductAdmin() {
   const [importProgress, setImportProgress] = useState('');
   const [importResults, setImportResults] = useState<ImportRowResult[] | null>(null);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
-  const perPage = 100;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQuery(query);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [query]);
 
-  const load = useCallback(async (force = false) => {
-
-    if (!force) {
-      const cached = loadCached();
-      if (cached) {
-        setItems(cached);
-        setStatus('');
-        return;
-      }
+  const load = useCallback(async (targetPage: number, q: string, force = false) => {
+    const key = listCacheKey(targetPage, q);
+    const cached = listCache.get(key);
+    if (cached && !force) {
+      setListData(cached.data);
+      setStatus('');
+      if (Date.now() - cached.ts < CACHE_TTL_MS) return;
     }
-
-    setStatus('Loading products...');
-    const allItems: Product[] = [];
-    let currentPage = 1;
-    for (let guard = 0; guard < 50; guard += 1) {
-      const response = await fetch(
-        `/api/admin?action=products&page=${currentPage}&perPage=${perPage}`,
-        { credentials: 'include' },
-      );
+    const id = ++requestId.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setRefreshing(true);
+    if (!cached) setStatus('Loading products...');
+    try {
+      const params = new URLSearchParams({
+        action: 'products-table',
+        page: String(targetPage),
+        perPage: String(PER_PAGE),
+      });
+      if (q.trim()) params.set('q', q.trim());
+      const response = await fetch(`/api/admin?${params}`, {
+        credentials: 'include',
+        signal: controller.signal,
+      });
       const data = await response.json().catch(() => ({}));
+      if (id !== requestId.current) return;
       if (!response.ok) {
         setStatus(data.error || 'Could not load products.');
         return;
       }
-      const nextItems: Product[] = data.products ?? [];
-      allItems.push(...nextItems);
-      const totalCount = typeof data.total === 'number' ? data.total : allItems.length;
-      const hasMore = data.hasMore === true || (nextItems.length > 0 && allItems.length < totalCount);
-      if (!hasMore || nextItems.length === 0) break;
-      currentPage += 1;
-      setStatus(`Loading products... ${allItems.length} loaded`);
+      const fresh = data as ListResponse;
+      listCache.set(key, { data: fresh, ts: Date.now() });
+      if (listCache.size > 20) {
+        const oldest = [...listCache.entries()].sort((a, b) => a[1].ts - b[1].ts)[0];
+        if (oldest) listCache.delete(oldest[0]);
+      }
+      setListData(fresh);
+      setStatus('');
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      if (id === requestId.current && !cached) {
+        setStatus('Could not load products. Check your connection and refresh.');
+      }
+    } finally {
+      if (id === requestId.current) setRefreshing(false);
     }
+  }, []);
 
-    // Only cache if we got actual items
-    if (allItems.length > 0) {
-      saveCached(allItems);
-    }
+  useEffect(() => { void load(page, debouncedQuery); }, [load, page, debouncedQuery]);
 
-    setItems(allItems);
-    setStatus('');
-  }, [perPage]);
+  // After any mutation: drop cached pages and reload the current view.
+  const reload = useCallback(() => {
+    listCache.clear();
+    void load(page, debouncedQuery, true);
+  }, [load, page, debouncedQuery]);
 
-  useEffect(() => { void load(false); }, [load]);
-
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!term) return items;
-    return items.filter((product) =>
-      [product.id, product.name, product.category, product.description, product.tag]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .includes(term)
-    );
-  }, [items, query]);
+  const items = listData?.products ?? [];
+  const totalPages = listData?.totalPages ?? 1;
 
   const openEditor = useCallback((product: Product | null) => {
     if (product) {
@@ -253,6 +224,27 @@ export default function ProductAdmin() {
     setTab('edit');
     setStatus('');
   }, []);
+
+  const editProduct = useCallback(async (id: string) => {
+    setBusy(true);
+    setStatus('Loading product...');
+    try {
+      const response = await fetch(`/api/admin?action=products&id=${encodeURIComponent(id)}`, {
+        credentials: 'include',
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.product) {
+        setStatus(data.error || 'Could not load this product.');
+        return;
+      }
+      setStatus('');
+      openEditor(data.product as Product);
+    } catch {
+      setStatus('Could not load this product. Check your connection.');
+    } finally {
+      setBusy(false);
+    }
+  }, [openEditor]);
 
   const closeEditor = useCallback(() => {
     setTab('list');
@@ -313,14 +305,14 @@ export default function ProductAdmin() {
       }
       setStatus('Saved.');
       setBusy(false);
-      void load(true);
+      reload();
       setTab('list');
       setEditing(null);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Save failed.');
       setBusy(false);
     }
-  }, [form, load]);
+  }, [form, reload]);
 
   const deleteProduct = useCallback(async (id: string) => {
     setBusy(true);
@@ -336,13 +328,13 @@ export default function ProductAdmin() {
         return;
       }
       setBusy(false);
-      void load(true);
+      reload();
       if (editing?.id === id) closeEditor();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Delete failed.');
       setBusy(false);
     }
-  }, [load, editing, closeEditor]);
+  }, [reload, editing, closeEditor]);
 
   const handleCsvFile = useCallback(async (file: File) => {
     setImportBusy(true);
@@ -395,7 +387,7 @@ export default function ProductAdmin() {
           const s = data.summary as ImportSummary;
           setStatus(`Import finished: ${s.created} created, ${s.updated} updated, ${s.failed} failed.`);
           setImportPreview(null);
-          void load(true);
+          reload();
           return;
         }
         setImportProgress(`Importing... ${data.processed} of ${data.total} rows`);
@@ -407,7 +399,7 @@ export default function ProductAdmin() {
       setImportBusy(false);
       setImportProgress('');
     }
-  }, [importPreview, load]);
+  }, [importPreview, reload]);
 
   const downloadFailedRows = useCallback(() => {
     const lines: string[] = ['row,product_id,status,message'];
@@ -448,7 +440,7 @@ export default function ProductAdmin() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => { clearCached(); void load(true); }}
+                  onClick={() => reload()}
                   className="border border-[#ded8d0] px-4 py-2.5 text-sm font-semibold hover:bg-[#faf8f5]"
                 >
                   Refresh
@@ -609,10 +601,10 @@ export default function ProductAdmin() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search products by title, ID, category..."
+                placeholder="Search by name, ID, SKU, brand, category..."
                 className="h-11 w-full border border-[#ded8d0] bg-[#fbfaf8] px-4 text-sm outline-none focus:border-[#111] sm:max-w-md"
               />
-              <p className="text-sm text-[#666]">{status || `${items.length} products`}</p>
+              <p className="text-sm text-[#666]">{status || (listData ? `${listData.total} products · page ${listData.page} of ${totalPages}${refreshing ? ' · updating...' : ''}` : '')}</p>
             </div>
 
             <div className="overflow-x-auto border border-[#eee8e1]">
@@ -630,14 +622,14 @@ export default function ProductAdmin() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((product) => {
+                  {items.map((product) => {
                     const stock = Number(product.stock || 0);
-                    const acct = product.cloudinaryAccount ?? 'general';
+                    const acct = product.cloudinaryAccount || 'general';
                     return (
                       <tr key={product.id} className="border-b border-[#eee8e1] last:border-b-0 hover:bg-[#faf8f5]">
                         <td className="px-4 py-3">
                           {product.image ? (
-                            <img src={product.image} alt="" className="h-12 w-12 bg-[#eee9e2] object-cover rounded" />
+                            <img src={thumb(product.image)} alt="" width={48} height={48} loading="lazy" className="h-12 w-12 bg-[#eee9e2] object-cover rounded" />
                           ) : (
                             <span className="flex h-12 w-12 items-center justify-center bg-[#eee9e2] text-[10px] font-semibold uppercase tracking-[0.08em] text-[#777] rounded">
                               No image
@@ -665,7 +657,7 @@ export default function ProductAdmin() {
                         <td className="px-4 py-3 text-right">
                           <button
                             type="button"
-                            onClick={() => openEditor(product)}
+                            onClick={() => void editProduct(product.id)}
                             className="text-xs font-semibold text-[#111] underline underline-offset-4 hover:text-[#8f1f35] mr-3"
                           >
                             Edit
@@ -681,7 +673,7 @@ export default function ProductAdmin() {
                       </tr>
                     );
                   })}
-                  {filtered.length === 0 && (
+                  {items.length === 0 && (
                     <tr>
                       <td colSpan={8} className="px-4 py-12 text-center text-[#777]">
                         No products found.
@@ -690,6 +682,26 @@ export default function ProductAdmin() {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            <div className="mt-4 flex items-center justify-between">
+              <button
+                type="button"
+                disabled={page <= 1 || refreshing}
+                onClick={() => setPage(p => Math.max(1, p - 1))}
+                className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111] disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <p className="text-sm text-[#666]">Page {page} of {totalPages}</p>
+              <button
+                type="button"
+                disabled={page >= totalPages || refreshing}
+                onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                className="border border-[#ded8d0] px-4 py-2 text-sm font-semibold hover:border-[#111] disabled:opacity-40"
+              >
+                Next
+              </button>
             </div>
           </div>
         </>

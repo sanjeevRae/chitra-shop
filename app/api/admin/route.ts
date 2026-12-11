@@ -327,6 +327,21 @@ export async function GET(request: Request) {
   try {
     const supabase = getSupabaseAdmin();
 
+    if (action === 'products' && searchParams.get('id')) {
+      // One full product for the editor (list views use products-table).
+      const { data, error } = await supabase
+        .from(PRODUCT_TABLE)
+        .select('*')
+        .eq('product_id', searchParams.get('id'))
+        .maybeSingle();
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      if (!data) return NextResponse.json({ error: 'Product not found.' }, { status: 404 });
+      return NextResponse.json(
+        { product: rowToProduct(data as ProductRow) },
+        { headers: { 'cache-control': 'private, no-store' } },
+      );
+    }
+
     if (action === 'products') {
       // Paginated: PostgREST caps every query at 1,000 rows by default and
       // this table has 8,413+ rows. Page with .range(from, to) + exact count
@@ -368,7 +383,7 @@ export async function GET(request: Request) {
       let query = supabase
         .from(PRODUCT_TABLE)
         .select(
-          'product_id,name,category,brand,sku,price,original_price,stock,rating,size,main_image_url,enabled',
+          'product_id,name,category,brand,sku,price,original_price,stock,rating,size,main_image_url,enabled,cloudinary_account',
           { count: 'exact' },
         )
         .order('name', { ascending: true })
@@ -415,6 +430,7 @@ export async function GET(request: Request) {
             sizes: typeof row.size === 'string' && row.size ? row.size.split(',').map((s) => s.trim()).filter(Boolean) : [],
             image: typeof row.main_image_url === 'string' ? row.main_image_url : '',
             enabled: row.enabled !== false,
+            cloudinaryAccount: typeof row.cloudinary_account === 'string' ? row.cloudinary_account : 'general',
           })),
           total,
           page,
