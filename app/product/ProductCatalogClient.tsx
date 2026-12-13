@@ -472,7 +472,7 @@ function ProductCatalog({ filters, seed }: { filters: FilterState; seed?: Catalo
           </div>
 
           <div className="flex gap-8">
-            <aside className="sticky top-24 hidden h-fit w-60 shrink-0 lg:block">{filterPanel}</aside>
+            <aside className="sticky top-24 hidden max-h-[calc(100vh-7rem)] w-60 shrink-0 overflow-y-auto pb-4 pr-2 lg:block">{filterPanel}</aside>
 
             <div className="min-w-0 flex-1">
               <div className="mb-5 flex flex-wrap items-center gap-3">
