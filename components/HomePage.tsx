@@ -401,15 +401,19 @@ export default function Home({
   }, []);
 
   useEffect(() => {
-    if (initialJustForYou) return;
+    // Every visitor, every visit: a fresh random in-stock set. The
+    // server seed is only an instant placeholder (and crawler content)
+    // until this returns; on failure the seed stays.
     let cancelled = false;
     const loadJustForYou = async () => {
       try {
-        const res = await fetch('/api/shop/just-for-you?limit=12');
+        const res = await fetch('/api/shop/just-for-you?limit=12', { cache: 'no-store' });
         const data = await res.json().catch(() => ({}));
-        if (!cancelled && Array.isArray(data.products)) setJustForYou(data.products);
+        if (!cancelled && Array.isArray(data.products) && data.products.length > 0) {
+          setJustForYou(data.products);
+        }
       } catch {
-        if (!cancelled) setJustForYou([]);
+        /* keep the server seed */
       } finally {
         if (!cancelled) setJustForYouLoading(false);
       }
