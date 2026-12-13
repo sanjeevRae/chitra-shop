@@ -131,7 +131,12 @@ function rowPassesFilters(row: Record<string, unknown>, filters: CatalogFilters)
   const price = toProductNumber(row.price);
   if (filters.brands.length > 0) {
     const brand = String(row.brand ?? '').trim().toLowerCase();
-    if (!filters.brands.some(b => b.toLowerCase() === brand)) return false;
+    const match = filters.brands.some(b =>
+      b === '__unbranded'
+        ? brand === '' || brand === 'no brand' || brand === 'generic' || brand === 'unknown'
+        : b.toLowerCase() === brand,
+    );
+    if (!match) return false;
   }
   if (filters.minPrice != null && price < filters.minPrice) return false;
   if (filters.maxPrice != null && price > filters.maxPrice) return false;
@@ -278,9 +283,14 @@ export async function fetchShopProducts(searchParams: URLSearchParams): Promise<
       query = query.or(clauses.join(','));
     }
     if (filters.brands.length > 0) {
-      const clauses = filters.brands.map(
-        brand => `brand.ilike.${brand.replace(/[%\\,()]/g, '')}`,
-      );
+      const clauses: string[] = [];
+      for (const brand of filters.brands) {
+        if (brand === '__unbranded') {
+          clauses.push('brand.is.null', 'brand.ilike.NO BRAND', 'brand.ilike.Generic', 'brand.ilike.Unknown', 'brand.eq.');
+        } else {
+          clauses.push(`brand.ilike.${brand.replace(/[%\\,()]/g, '')}`);
+        }
+      }
       query = query.or(clauses.join(','));
     }
     if (filters.minPrice != null) query = query.gte('price', filters.minPrice);

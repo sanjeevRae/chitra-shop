@@ -68,6 +68,7 @@ export type CatalogFacets = {
   priceMax: number;
   total: number;
   inStock: number;
+  unbranded: number;
 };
 
 // Brand counts respect the selected category (so the sidebar only offers
@@ -78,6 +79,7 @@ export function buildFacets(rows: FacetRow[], categoryName: string): CatalogFace
   let priceMin = Infinity;
   let priceMax = 0;
   let inStock = 0;
+  let unbranded = 0;
   for (const row of rows) {
     if (row.category) catCounts.set(row.category, (catCounts.get(row.category) ?? 0) + 1);
     if (row.stock > 0) inStock += 1;
@@ -85,8 +87,9 @@ export function buildFacets(rows: FacetRow[], categoryName: string): CatalogFace
       priceMin = Math.min(priceMin, row.price);
       priceMax = Math.max(priceMax, row.price);
     }
-    if (row.brand && (!categoryName || row.category.toLowerCase() === categoryName.toLowerCase())) {
-      brandCounts.set(row.brand, (brandCounts.get(row.brand) ?? 0) + 1);
+    if (!categoryName || row.category.toLowerCase() === categoryName.toLowerCase()) {
+      if (row.brand) brandCounts.set(row.brand, (brandCounts.get(row.brand) ?? 0) + 1);
+      else unbranded += 1;
     }
   }
   const byCount = (a: { count: number }, b: { count: number }) => b.count - a.count;
@@ -97,5 +100,6 @@ export function buildFacets(rows: FacetRow[], categoryName: string): CatalogFace
     priceMax: Math.ceil(priceMax),
     total: rows.length,
     inStock,
+    unbranded,
   };
 }

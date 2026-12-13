@@ -22,6 +22,7 @@ type Facets = {
   priceMax: number;
   total: number;
   inStock: number;
+  unbranded?: number;
 };
 
 const FIRST_LOAD_LIMIT = 42;
@@ -334,6 +335,22 @@ function ProductCatalog({ filters, seed }: { filters: FilterState; seed?: Catalo
             </li>
           ))}
           {visibleBrands.length === 0 ? <li className="px-2 text-gray-400">No brands found.</li> : null}
+          {facets && (facets.unbranded ?? 0) > 0 && !brandQuery ? (
+            <li>
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-gray-50">
+                <span className="flex items-center gap-2 text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={filters.brands.includes('__unbranded')}
+                    onChange={() => toggleBrand('__unbranded')}
+                    className="h-4 w-4 accent-violet-600"
+                  />
+                  Unbranded / Generic
+                </span>
+                <span className="text-xs text-gray-400">{(facets.unbranded ?? 0).toLocaleString()}</span>
+              </label>
+            </li>
+          ) : null}
         </ul>
         {facets && facets.brands.length > 12 && !brandQuery ? (
           <button type="button" onClick={() => setShowAllBrands(v => !v)} className="mt-2 px-2 text-violet-700 hover:underline">
@@ -427,7 +444,7 @@ function ProductCatalog({ filters, seed }: { filters: FilterState; seed?: Catalo
   );
 
   const chips: { label: string; clear: () => void }[] = [
-    ...filters.brands.map(b => ({ label: b, clear: () => toggleBrand(b) })),
+    ...filters.brands.map(b => ({ label: b === '__unbranded' ? 'Unbranded / Generic' : b, clear: () => toggleBrand(b) })),
     ...(filters.minPrice || filters.maxPrice
       ? [{
           label: `Rs. ${filters.minPrice || '0'} – ${filters.maxPrice || '∞'}`,
