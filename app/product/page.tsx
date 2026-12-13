@@ -13,7 +13,7 @@ import ProductCatalogClient, { type CatalogSeed } from './ProductCatalogClient';
 const FIRST_LOAD_LIMIT = 42;
 
 type PageProps = {
-  searchParams: Promise<{ category?: string; search?: string }>;
+  searchParams: Promise<{ category?: string; search?: string; brand?: string }>;
 };
 
 async function resolveCategoryName(category: string): Promise<string> {
@@ -42,7 +42,7 @@ async function buildSeed(category: string, search: string): Promise<CatalogSeed>
     })),
     resolveCategoryName(category),
   ]);
-  const result = body as { products?: CatalogSeed['products']; nextCursor?: string | null; hasMore?: boolean };
+  const result = body as { products?: CatalogSeed['products']; nextCursor?: string | null; hasMore?: boolean; total?: number };
   return {
     category,
     search,
@@ -50,17 +50,21 @@ async function buildSeed(category: string, search: string): Promise<CatalogSeed>
     nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null,
     hasMore: result.hasMore === true,
     categoryName,
+    total: typeof result.total === 'number' ? result.total : undefined,
   };
 }
 
 export async function generateMetadata({ searchParams }: PageProps): Promise<Metadata> {
-  const { category = '', search = '' } = await searchParams;
+  const { category = '', search = '', brand = '' } = await searchParams;
   const categoryName = await resolveCategoryName(String(category).trim());
+  const brandName = String(brand).split(',')[0].trim();
   const title = search
     ? `Search results for "${String(search).trim()}"`
-    : categoryName
-      ? `${categoryName} — Buy Online in Nepal`
-      : 'Shop All Products — Electronics & Gadgets in Nepal';
+    : brandName
+      ? `${brandName} Products — Buy Online in Nepal`
+      : categoryName
+        ? `${categoryName} — Buy Online in Nepal`
+        : 'Shop All Products — Electronics & Gadgets in Nepal';
   return {
     title,
     description:

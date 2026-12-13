@@ -281,6 +281,30 @@ export default function Home({
   const [flashSell, setFlashSell] = useState<{ id: string; name: string; price: number; originalPrice?: number; image: string; href: string }[]>([]);
   const [hotDeals, setHotDeals] = useState<HotDeal[]>([]);
   const [justForYou, setJustForYou] = useState<JustForYouProduct[]>(initialJustForYou ?? []);
+  const [topBrands, setTopBrands] = useState<{ name: string; count: number }[]>([]);
+  const [recentlyViewed, setRecentlyViewed] = useState<{ id: string; name: string; price: number; originalPrice?: number; image: string }[]>([]);
+
+  useEffect(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('chitra-recently-viewed') ?? '[]');
+      if (Array.isArray(parsed)) setRecentlyViewed(parsed.slice(0, 10));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/shop/facets')
+      .then(res => res.json())
+      .then(data => {
+        if (!cancelled && Array.isArray(data.brands)) setTopBrands(data.brands.slice(0, 18));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [justForYouLoading, setJustForYouLoading] = useState(!initialJustForYou);
   const [justForYouCols, setJustForYouCols] = useState(5);
 
@@ -598,6 +622,60 @@ export default function Home({
       </section>
       )}
     
+
+  {recentlyViewed.length > 0 && (
+  <section className="py-10 lg:py-16">
+  <div className="max-w-7xl mx-auto px-4 lg:px-6">
+    <h2 className="mb-8 text-2xl sm:text-3xl lg:text-4xl font-medium text-gray-800 -tracking-[1.2px]">
+      Recently Viewed
+    </h2>
+    <div className="grid grid-cols-2 gap-x-5 gap-y-10 sm:grid-cols-3 lg:grid-cols-5 items-stretch">
+      {recentlyViewed.map(item => (
+        <article key={item.id} className="flex h-full flex-col">
+          <div className="group relative mb-4 block overflow-hidden rounded-xl bg-gray-50">
+            <a className="relative z-10 flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl" href={`/product/${encodeURIComponent(item.id)}`}>
+              <img className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-110" alt={item.name} src={item.image} loading="lazy" />
+            </a>
+          </div>
+          <div className="mb-4 flex flex-1 flex-col">
+            <h3 className="flex min-h-12 items-start text-base font-medium text-gray-900">
+              <a className="line-clamp-2" href={`/product/${encodeURIComponent(item.id)}`}>{item.name}</a>
+            </h3>
+            <ProductPrice price={item.price} originalPrice={item.originalPrice} size="sm" />
+          </div>
+        </article>
+      ))}
+    </div>
+  </div>
+  </section>
+  )}
+
+  {topBrands.length > 0 && (
+  <section className="py-10 lg:py-16">
+  <div className="max-w-7xl mx-auto px-4 lg:px-6">
+    <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+      <h2 className="text-2xl sm:text-3xl lg:text-4xl font-medium text-gray-800 -tracking-[1.2px]">
+        Shop by Brand
+      </h2>
+      <a className="text-sm font-medium text-violet-700 hover:underline" href="/product">
+        View all products
+      </a>
+    </div>
+    <div className="grid grid-cols-3 gap-3 sm:grid-cols-6 lg:grid-cols-9">
+      {topBrands.map(brand => (
+        <a
+          key={brand.name}
+          href={`/product?brand=${encodeURIComponent(brand.name)}`}
+          className="flex flex-col items-center justify-center rounded-xl border border-gray-100 bg-gray-50 px-2 py-4 text-center transition hover:border-violet-200 hover:bg-violet-50"
+        >
+          <span className="text-sm font-semibold text-gray-800">{brand.name}</span>
+          <span className="mt-1 text-xs text-gray-400">{brand.count.toLocaleString()} items</span>
+        </a>
+      ))}
+    </div>
+  </div>
+  </section>
+  )}
 
   <section className="py-10 lg:py-20">
   <div className="max-w-7xl mx-auto px-4 lg:px-6">

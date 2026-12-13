@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 async function getSeedProducts(): Promise<CardProduct[]> {
   try {
-    const { body } = await fetchShopProducts(new URLSearchParams({ limit: '12' }));
+    const { body } = await fetchShopProducts(new URLSearchParams({ limit: '12', inStock: '1' }));
     const result = body as { products?: CardProduct[] };
     return Array.isArray(result.products) ? result.products : [];
   } catch {
