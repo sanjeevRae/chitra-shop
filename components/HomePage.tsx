@@ -281,7 +281,7 @@ export default function Home({
   const [flashSell, setFlashSell] = useState<{ id: string; name: string; price: number; originalPrice?: number; image: string; href: string }[]>([]);
   const [hotDeals, setHotDeals] = useState<HotDeal[]>([]);
   const [justForYou, setJustForYou] = useState<JustForYouProduct[]>(initialJustForYou ?? []);
-  const [topBrands, setTopBrands] = useState<{ name: string; count: number }[]>([]);
+  const [topBrands, setTopBrands] = useState<{ name: string; count: number; logo?: string | null }[]>([]);
   const [recentlyViewed, setRecentlyViewed] = useState<{ id: string; name: string; price: number; originalPrice?: number; image: string }[]>([]);
 
   useEffect(() => {
@@ -668,6 +668,9 @@ export default function Home({
           href={`/product?brand=${encodeURIComponent(brand.name)}`}
           className="flex flex-col items-center justify-center rounded-xl border border-gray-100 bg-gray-50 px-2 py-4 text-center transition hover:border-violet-200 hover:bg-violet-50"
         >
+          {brand.logo ? (
+            <img src={brand.logo} alt={brand.name} loading="lazy" className="mb-2 h-10 w-full object-contain" />
+          ) : null}
           <span className="text-sm font-semibold text-gray-800">{brand.name}</span>
           <span className="mt-1 text-xs text-gray-400">{brand.count.toLocaleString()} items</span>
         </a>

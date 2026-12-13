@@ -17,7 +17,7 @@ type ShopProduct = {
 
 type Facets = {
   categories: { id: string; name: string; count: number }[];
-  brands: { name: string; count: number }[];
+  brands: { name: string; count: number; logo?: string | null }[];
   priceMin: number;
   priceMax: number;
   total: number;
@@ -328,6 +328,9 @@ function ProductCatalog({ filters, seed }: { filters: FilterState; seed?: Catalo
                     onChange={() => toggleBrand(b.name)}
                     className="h-4 w-4 accent-violet-600"
                   />
+                  {b.logo ? (
+                    <img src={b.logo} alt="" loading="lazy" className="h-6 w-10 shrink-0 rounded object-contain" />
+                  ) : null}
                   {b.name}
                 </span>
                 <span className="text-xs text-gray-400">{b.count.toLocaleString()}</span>

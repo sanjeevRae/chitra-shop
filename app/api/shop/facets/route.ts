@@ -42,9 +42,24 @@ export async function GET(request: Request) {
         String(row.id ?? '').trim(),
       ]),
     );
+    const { data: brandRows } = await supabase
+      .from('brand')
+      .select('name,image_url')
+      .not('image_url', 'is', null)
+      .limit(500);
+    const logoByName = new Map<string, string>();
+    for (const row of (brandRows ?? []) as { name: unknown; image_url: unknown }[]) {
+      const name = String(row.name ?? '').trim().toLowerCase();
+      const logo = String(row.image_url ?? '').trim();
+      if (name && logo) logoByName.set(name, logo);
+    }
     return NextResponse.json(
       {
         ...facets,
+        brands: facets.brands.map(b => ({
+          ...b,
+          logo: logoByName.get(b.name.toLowerCase()) ?? null,
+        })),
         categories: facets.categories.map(c => ({
           ...c,
           id: idByName.get(c.name.toLowerCase()) ?? c.name,
