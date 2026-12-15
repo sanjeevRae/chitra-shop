@@ -43,6 +43,15 @@ export const metadata: Metadata = {
     // Next emits the modern 'mobile-web-app-capable'; older iOS Safari
     // versions still look for the legacy Apple-prefixed tag, so send both.
     'apple-mobile-web-app-capable': 'yes',
+    // Search Console / Bing Webmaster verification codes, set as env vars
+    // GOOGLE_SITE_VERIFICATION and BING_SITE_VERIFICATION when Meena
+    // provides them. Bing index also feeds ChatGPT Search.
+    ...(process.env.GOOGLE_SITE_VERIFICATION
+      ? { 'google-site-verification': process.env.GOOGLE_SITE_VERIFICATION }
+      : {}),
+    ...(process.env.BING_SITE_VERIFICATION
+      ? { 'msvalidate.01': process.env.BING_SITE_VERIFICATION }
+      : {}),
   },
   icons: {
     icon: [

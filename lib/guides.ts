@@ -130,6 +130,60 @@ export const GUIDES: Guide[] = [
       },
     ],
   },
+  {
+    slug: 'best-earbuds-under-3000-nepal',
+    title: 'Best Wireless Earbuds Under Rs. 3,000 in Nepal',
+    description:
+      'Best budget wireless earbuds under Rs. 3,000 in Nepal with real prices, in-stock models, Cash on Delivery and delivery to all 77 districts.',
+    intro: [
+      'Under Rs. 3,000 is where most Nepali buyers shop for earbuds, and the good news is this budget now buys clear sound, 20+ hours total battery and decent call quality.',
+      'At this price, prioritise battery and call quality over fancy features. Bluetooth 5.3, USB-C case charging and IPX4 water resistance are the features that matter daily. ANC is rare and weak at this budget, so do not pay extra for it here.',
+    ],
+    category: 'Earphone',
+    maxPrice: 3000,
+    tips: [
+      'Check total battery with case, not only earbud battery.',
+      'ENC call microphones help a lot in bus and bike noise.',
+      'Known brands give warranty and spare ear tips in Nepal.',
+    ],
+    faqs: [
+      {
+        q: 'Are earbuds under Rs. 3,000 good enough in Nepal?',
+        a: 'Yes for music, videos and calls. You mainly miss strong ANC and premium sound tuning, which start above Rs. 4,000.',
+      },
+      {
+        q: 'Can I pay cash on delivery for earbuds?',
+        a: 'Yes, Chitra Shop offers Cash on Delivery in all 77 districts, with the delivery fee shown at checkout.',
+      },
+    ],
+  },
+  {
+    slug: 'best-power-bank-under-5000-nepal',
+    title: 'Best Power Bank Under Rs. 5,000 in Nepal',
+    description:
+      'Best power banks under Rs. 5,000 in Nepal with real prices and in-stock models, fast charging options, Cash on Delivery nationwide.',
+    intro: [
+      'Rs. 5,000 buys a genuinely good power bank in Nepal: 20,000mAh capacity, 22.5W fast charging and USB-C are all available in this budget from known brands.',
+      'Ignore unrealistic capacity claims. A real 20,000mAh power bank weighs about 400 grams. If it is much lighter and much cheaper, the capacity is not real.',
+    ],
+    category: 'Power Bank',
+    maxPrice: 5000,
+    tips: [
+      '22.5W or higher with USB-C Power Delivery is the sweet spot.',
+      '20,000mAh gives three to four phone charges, ideal for travel and load-shedding.',
+      'Two outputs charge phone and earbuds together.',
+    ],
+    faqs: [
+      {
+        q: 'Which power bank under Rs. 5,000 is best in Nepal?',
+        a: 'Choose a known-brand 20,000mAh model with 22.5W USB-C fast charging. It covers travel, load-shedding and sharing with family.',
+      },
+      {
+        q: 'Is Cash on Delivery available for power banks?',
+        a: 'Yes, across all 77 districts. Delivery fee is Rs. 100 to Rs. 185 depending on your district, shown before you confirm.',
+      },
+    ],
+  },
 ];
 
 export function guideBySlug(slug: string): Guide | undefined {

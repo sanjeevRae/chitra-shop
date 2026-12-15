@@ -38,9 +38,10 @@ export default async function GuidePage({ params }: PageProps) {
   if (!guide) notFound();
 
   const categorySlug = guide.category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const { body } = await fetchShopProducts(
-    new URLSearchParams({ limit: '12', category: categorySlug, inStock: '1', sort: 'price-asc' }),
-  ).catch(() => ({ body: { products: [] } }));
+  const guideParams = new URLSearchParams({ limit: '12', category: categorySlug, inStock: '1', sort: 'price-asc' });
+  if (guide.maxPrice) guideParams.set('maxPrice', String(guide.maxPrice));
+  if (guide.minPrice) guideParams.set('minPrice', String(guide.minPrice));
+  const { body } = await fetchShopProducts(guideParams).catch(() => ({ body: { products: [] } }));
   const products = Array.isArray((body as { products?: unknown[] }).products)
     ? ((body as { products: { id: string; name: string; price: number; originalPrice?: number; image: string; href: string; brand?: string }[] }).products)
     : [];
@@ -96,6 +97,38 @@ export default async function GuidePage({ params }: PageProps) {
               <li key={tip}>{tip}</li>
             ))}
           </ul>
+
+          {products.length > 0 ? (
+            <>
+              <h2 className="mb-4 mt-10 text-2xl font-semibold text-gray-900">
+                {guide.category} price in Nepal
+              </h2>
+              <div className="mb-10 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-gray-200 text-gray-500">
+                      <th className="py-2 pr-4 font-medium">Model</th>
+                      <th className="py-2 pr-4 font-medium">Brand</th>
+                      <th className="py-2 font-medium">Price in Nepal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {products.slice(0, 8).map(p => (
+                      <tr key={p.id} className="border-b border-gray-100">
+                        <td className="py-2 pr-4">
+                          <a className="text-violet-700 hover:underline" href={p.href}>{p.name}</a>
+                        </td>
+                        <td className="py-2 pr-4 text-gray-600">{p.brand ?? '—'}</td>
+                        <td className="py-2 font-medium text-gray-900">
+                          Rs. {Number(p.price).toLocaleString('en-IN')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : null}
 
           <h2 className="mb-6 text-2xl font-semibold text-gray-900">
             In-stock {guide.category} options in Nepal

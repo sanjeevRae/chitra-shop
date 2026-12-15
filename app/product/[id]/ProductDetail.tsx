@@ -435,6 +435,13 @@ export default function ProductDetail({ product }: { product: Product }) {
                   <p className="text-gray-500 text-base leading-6">
                     {product.description}
                   </p>
+                  <p className="mt-4 rounded-xl bg-gray-50 p-4 text-sm leading-6 text-gray-600">
+                    Buy {product.name} online in Nepal at Chitra Shop for Rs.{' '}
+                    {Number(product.price).toLocaleString('en-IN')}. Delivery to all 77 districts,
+                    fee Rs. 100 to Rs. 185 by district, shown at checkout. Cash on Delivery
+                    available, with eSewa, Khalti and Fonepay. 7-day return policy on eligible
+                    items. Support: +977 971 203 9906.
+                  </p>
                 </div>
                 <div className="space-y-6">
                   {colors.length > 0 ? (
