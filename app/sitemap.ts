@@ -69,7 +69,29 @@ async function getProductUrls(): Promise<MetadataRoute.Sitemap> {
   }
 }
 
+async function getCategoryAndBrandUrls(): Promise<MetadataRoute.Sitemap> {
+  try {
+    const supabase = getSupabaseAdmin();
+    const urls: MetadataRoute.Sitemap = [];
+    const { data: cats } = await supabase.from('category').select('id').limit(200);
+    for (const row of (cats ?? []) as { id: unknown }[]) {
+      const id = String(row.id ?? '').trim();
+      if (id) urls.push({ url: `${SITE_URL}/product?category=${encodeURIComponent(id)}`, changeFrequency: 'daily', priority: 0.85 });
+    }
+    const { data: brands } = await supabase.from('brand').select('name').limit(300);
+    for (const row of (brands ?? []) as { name: unknown }[]) {
+      const name = String(row.name ?? '').trim();
+      if (name && name.toUpperCase() !== 'NO BRAND') {
+        urls.push({ url: `${SITE_URL}/product?brand=${encodeURIComponent(name)}`, changeFrequency: 'weekly', priority: 0.7 });
+      }
+    }
+    return urls;
+  } catch {
+    return [];
+  }
+}
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const products = await getProductUrls();
-  return [...STATIC_PAGES, ...products];
+  const [products, landings] = await Promise.all([getProductUrls(), getCategoryAndBrandUrls()]);
+  return [...STATIC_PAGES, ...landings, ...products];
 }
