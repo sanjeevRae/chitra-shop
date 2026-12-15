@@ -303,6 +303,11 @@ export default function Footer() {
         <nav className="order-1 sm:order-2">
           <ul className="flex sm:flex-row items-center gap-3 sm:gap-0 flex-col text-base text-gray-500">
             <li className="sm:pr-4">
+              <a href="/guides" className="hover:text-violet-600 transition-colors">
+                Buying Guides
+              </a>
+            </li>
+            <li className="sm:px-4 sm:border-l border-gray-200">
               <a href="/refund-policy" className="hover:text-violet-600 transition-colors">
                 Refund Policy
               </a>

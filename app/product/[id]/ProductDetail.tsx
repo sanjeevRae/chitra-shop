@@ -117,6 +117,45 @@ export default function ProductDetail({ product }: { product: Product }) {
       image: product.image,
     });
   }, [product.id, product.name, product.price, product.originalPrice, product.image]);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewText, setReviewText] = useState('');
+  const [reviewStatus, setReviewStatus] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const submitReview = async () => {
+    const token = window.localStorage.getItem('chitra-customer-session');
+    if (!token) {
+      setReviewStatus('Please log in first, then write your review.');
+      return;
+    }
+    if (!reviewText.trim()) {
+      setReviewStatus('Write something about this product first.');
+      return;
+    }
+    setReviewBusy(true);
+    try {
+      const res = await fetch('/api/customer?action=reviews', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          productId: String(product.id),
+          productName: product.name,
+          rating: reviewRating,
+          text: reviewText.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setReviewStatus('Thank you. Your review is saved.');
+        setReviewText('');
+      } else {
+        setReviewStatus(String(data.error ?? 'Could not save your review. Please log in again.'));
+      }
+    } catch {
+      setReviewStatus('Could not save your review. Please try again.');
+    } finally {
+      setReviewBusy(false);
+    }
+  };
   const { addToCart, toggleWishlist, isWishlisted } = useStore();
   const router = useRouter();
   const [qty, setQty] = useState(1);
@@ -594,8 +633,45 @@ export default function ProductDetail({ product }: { product: Product }) {
                 </p>
               </div>
             ) : null}
-            {activeTab === 'review' && reviews.length > 0 && (
+            {activeTab === 'review' && (
               <div className="py-8">
+                <div className="mb-10 max-w-xl rounded-xl bg-gray-50 p-6">
+                  <h3 className="mb-3 text-lg font-semibold text-gray-900">Write a review</h3>
+                  <div className="mb-3 flex items-center gap-1" aria-label="Your rating">
+                    {[1, 2, 3, 4, 5].map(star => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setReviewRating(star)}
+                        aria-label={`${star} star${star === 1 ? '' : 's'}`}
+                        className={`text-3xl leading-none ${star <= reviewRating ? 'text-amber-400' : 'text-gray-300'}`}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    value={reviewText}
+                    onChange={e => setReviewText(e.target.value)}
+                    rows={3}
+                    maxLength={1000}
+                    placeholder="How is this product? Quality, delivery, value for money..."
+                    className="mb-3 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 outline-none focus:border-violet-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={reviewBusy}
+                    onClick={() => void submitReview()}
+                    className="rounded-lg bg-violet-600 px-5 py-2.5 font-medium text-white hover:bg-violet-700 disabled:opacity-60"
+                  >
+                    {reviewBusy ? 'Saving...' : 'Submit review'}
+                  </button>
+                  {reviewStatus ? <p className="mt-3 text-sm text-gray-600">{reviewStatus}</p> : null}
+                </div>
+                {reviews.length === 0 ? (
+                  <p className="text-base text-gray-500">No reviews yet. Be the first to review this product.</p>
+                ) : (
+                <>
                 <div className="flex items-center gap-4 mb-8">
                   <span className="text-5xl font-bold text-gray-800">
                     {product.rating}
@@ -633,6 +709,8 @@ export default function ProductDetail({ product }: { product: Product }) {
                     </article>
                   ))}
                 </div>
+                </>
+                )}
               </div>
             )}
           </div>
